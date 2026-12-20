@@ -1,5 +1,4 @@
 const STORAGE_KEY = "scrapeitup_apify_token";
-const CONSENT_KEY = "scrapeitup_storage_notice_ack";
 const POLL_INTERVAL_MS = 2500;
 const MAX_POLL_WAIT_MS = 180000;
 const HOLD_CLEAR_MS = 1200;
@@ -17,12 +16,12 @@ const state = {
 };
 
 const el = {
-  tokenStatusPill: document.getElementById("token-status-pill"),
-  dbStatusPill: document.getElementById("db-status-pill"),
+  headerUserControls: document.getElementById("header-user-controls"),
+  headerUserEmail: document.getElementById("header-user-email"),
   cacheCountPill: document.getElementById("cache-count-pill"),
-  limitPill: document.getElementById("limit-pill"),
-  authLoggedOut: document.getElementById("auth-logged-out"),
-  authLoggedIn: document.getElementById("auth-logged-in"),
+  logoutBtn: document.getElementById("logout-btn"),
+  authGate: document.getElementById("auth-gate"),
+  workbench: document.getElementById("workbench"),
   tabLogin: document.getElementById("tab-login"),
   tabRegister: document.getElementById("tab-register"),
   authForm: document.getElementById("auth-form"),
@@ -30,8 +29,6 @@ const el = {
   authPassword: document.getElementById("auth-password"),
   authSubmitBtn: document.getElementById("auth-submit-btn"),
   authError: document.getElementById("auth-error"),
-  signedInEmail: document.getElementById("signed-in-email"),
-  logoutBtn: document.getElementById("logout-btn"),
   tokenOptionalHint: document.getElementById("token-optional-hint"),
   apifyToken: document.getElementById("apify-token"),
   toggleTokenBtn: document.getElementById("toggle-token-btn"),
@@ -75,10 +72,6 @@ const el = {
   copyJsonBtn: document.getElementById("copy-json-btn"),
   closeModalBtn: document.getElementById("close-modal-btn"),
   toast: document.getElementById("toast"),
-  consentBanner: document.getElementById("consent-banner"),
-  consentAcceptBtn: document.getElementById("consent-accept-btn"),
-  heroPreviewCard: document.getElementById("hero-preview-card"),
-  glassLens: document.getElementById("glass-lens"),
   steps: [
     document.getElementById("step-1"),
     document.getElementById("step-2"),
@@ -99,7 +92,7 @@ function sanitizeHttpUrl(rawUrl, fallback = "#") {
       return parsed.href;
     }
   } catch {
-    // reject malformed or non-HTTP(S) URIs such as javascript:
+    // reject non-HTTP(S) URIs
   }
   return fallback;
 }
@@ -121,14 +114,21 @@ function shakeElement(target) {
   target.classList.add("shake");
 }
 
-function updateAuthUI(user) {
+function applyAuthGate(user) {
   state.user = user || null;
   const signedIn = Boolean(state.user);
-  el.authLoggedOut.classList.toggle("hidden", signedIn);
-  el.authLoggedIn.classList.toggle("hidden", !signedIn);
+
+  el.authGate.classList.toggle("hidden", signedIn);
+  el.workbench.classList.toggle("hidden", !signedIn);
+  el.headerUserControls.classList.toggle("hidden", !signedIn);
+
   if (signedIn) {
-    el.signedInEmail.textContent = state.user.email;
+    el.headerUserEmail.textContent = state.user.email;
     el.authError.classList.add("hidden");
+  } else {
+    el.resultsSection.classList.add("hidden");
+    el.cacheSection.classList.add("hidden");
+    state.lastResult = null;
   }
 }
 
@@ -170,9 +170,9 @@ async function handleAuthSubmit(event) {
       throw new Error(data.detail || "Authentication failed.");
     }
     el.authPassword.value = "";
-    updateAuthUI(data.user);
+    applyAuthGate(data.user);
     await fetchHealth();
-    showToast(action === "register" ? "Account created and signed in" : "Signed in");
+    showToast(action === "register" ? "Account created" : "Signed in");
   } catch (err) {
     el.authError.textContent = err.message;
     el.authError.classList.remove("hidden");
@@ -184,11 +184,10 @@ async function handleAuthSubmit(event) {
 
 async function handleLogout() {
   await fetch("/api/auth?action=logout", { method: "POST" });
-  updateAuthUI(null);
-  el.cacheSection.classList.add("hidden");
-  el.resultsSection.classList.add("hidden");
-  state.lastResult = null;
-  await fetchHealth();
+  el.authEmail.value = "";
+  el.authPassword.value = "";
+  setAuthMode("login");
+  applyAuthGate(null);
   showToast("Signed out");
 }
 
@@ -211,75 +210,6 @@ function updateStepper() {
     if (!stepEl) return;
     stepEl.classList.toggle("is-done", idx < activeIndex || (idx === 3 && hasResults && !state.isAnalyzing));
     stepEl.classList.toggle("is-active", idx === activeIndex && !(idx === 3 && hasResults && !state.isAnalyzing));
-  });
-}
-
-function initHeroInteractions() {
-  const card = el.heroPreviewCard;
-  const lens = el.glassLens;
-  if (!card) return;
-
-  if (!reducedMotion && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-    let rafId = null;
-    card.addEventListener("pointermove", (e) => {
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        const rect = card.getBoundingClientRect();
-        const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-        const yPct = ((e.clientY - rect.top) / rect.height) * 100;
-        const tiltY = ((e.clientX - rect.left) / rect.width - 0.5) * 6;
-        const tiltX = -((e.clientY - rect.top) / rect.height - 0.5) * 6;
-        card.style.setProperty("--mx", `${xPct.toFixed(1)}%`);
-        card.style.setProperty("--my", `${yPct.toFixed(1)}%`);
-        card.style.transform = `rotateX(${tiltX.toFixed(2)}deg) rotateY(${tiltY.toFixed(2)}deg)`;
-      });
-    });
-
-    card.addEventListener("pointerleave", () => {
-      card.style.transform = "rotateX(0deg) rotateY(0deg)";
-    });
-  }
-
-  if (lens) {
-    let dragging = false;
-    let startX = 0;
-    let startY = 0;
-    let offsetX = 0;
-    let offsetY = 0;
-
-    lens.addEventListener("pointerdown", (e) => {
-      dragging = true;
-      startX = e.clientX - offsetX;
-      startY = e.clientY - offsetY;
-      lens.setPointerCapture(e.pointerId);
-    });
-
-    lens.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const cardRect = card.getBoundingClientRect();
-      const maxX = cardRect.width * 0.45;
-      const maxY = cardRect.height * 0.55;
-      offsetX = Math.max(-maxX, Math.min(20, e.clientX - startX));
-      offsetY = Math.max(-maxY, Math.min(12, e.clientY - startY));
-      lens.style.transform = `translate3d(${offsetX}px, ${offsetY}px, 0)`;
-    });
-
-    const endDrag = () => {
-      dragging = false;
-    };
-    lens.addEventListener("pointerup", endDrag);
-    lens.addEventListener("pointercancel", endDrag);
-  }
-}
-
-function initConsentBanner() {
-  if (!el.consentBanner) return;
-  if (!localStorage.getItem(CONSENT_KEY)) {
-    el.consentBanner.classList.remove("hidden");
-  }
-  el.consentAcceptBtn?.addEventListener("click", () => {
-    localStorage.setItem(CONSENT_KEY, "1");
-    el.consentBanner.classList.add("hidden");
   });
 }
 
@@ -360,43 +290,21 @@ async function fetchHealth() {
     const res = await fetch("/api/health");
     const data = await res.json();
     state.health = data;
-    updateAuthUI(data.user);
+    applyAuthGate(data.authenticated ? data.user : null);
 
-    el.cacheCountPill.textContent = `Cached: ${data.cached_profiles_count}`;
-    el.limitPill.textContent = `Limit: ${data.max_urls_per_run} / run`;
-
-    if (data.database_backend === "supabase_rest" || data.database_backend === "supabase_postgres") {
-      el.dbStatusPill.textContent = "DB: Supabase";
-      el.dbStatusPill.className = "pill pill-accent";
-    } else if (data.database_backend === "memory_dev") {
-      el.dbStatusPill.textContent = "DB: Local Dev";
-      el.dbStatusPill.className = "pill";
-    } else {
-      el.dbStatusPill.textContent = "DB: Not Configured";
-      el.dbStatusPill.className = "pill pill-warn";
-    }
-
-    if (data.server_token_configured) {
-      el.tokenStatusPill.textContent = "BYOK + Fallback";
-      el.tokenStatusPill.className = "pill";
-      el.tokenOptionalHint.textContent = "(optional — overrides fallback token)";
-    } else {
-      el.tokenStatusPill.textContent = "BYOK Mode";
-      el.tokenStatusPill.className = "pill pill-warn";
-      el.tokenOptionalHint.textContent = "(required for uncached profiles)";
+    if (data.authenticated) {
+      el.cacheCountPill.textContent = `Saved: ${data.cached_profiles_count}`;
+      el.tokenOptionalHint.textContent = data.server_token_configured
+        ? "(optional)"
+        : "(required for uncached profiles)";
     }
     updateStepper();
   } catch {
-    el.tokenStatusPill.textContent = "API offline";
-    el.tokenStatusPill.className = "pill pill-warn";
+    applyAuthGate(null);
   }
 }
 
 async function handleVerifyToken() {
-  if (!state.user) {
-    showError("Sign in above before verifying your Apify token.", el.authEmail);
-    return;
-  }
   const token = el.apifyToken.value.trim();
   if (!token) {
     el.tokenVerifyStatus.textContent = "Paste an Apify token first.";
@@ -417,11 +325,14 @@ async function handleVerifyToken() {
       body: JSON.stringify({ apify_token: token }),
     });
     const data = await res.json();
+    if (res.status === 401) {
+      applyAuthGate(null);
+      throw new Error(data.detail || "Session expired. Please sign in.");
+    }
     if (!res.ok) {
       throw new Error(data.detail || "Invalid Apify token.");
     }
-    const planLabel = data.plan_id ? ` (${data.plan_id})` : "";
-    el.tokenVerifyStatus.textContent = `Verified: @${data.username || "user"}${planLabel}`;
+    el.tokenVerifyStatus.textContent = `Verified: @${data.username || "user"}`;
     el.tokenVerifyStatus.className = "status-ok";
     syncSavedToken();
     showToast("Apify token verified");
@@ -465,12 +376,12 @@ function renderResults(result) {
   el.resultsSection.classList.remove("hidden");
 
   const summaryParts = [
-    `${result.profiles.length} profile${result.profiles.length === 1 ? "" : "s"} ready`,
-    `${result.cached_count} from cache ($0)`,
-    `${result.scraped_count} via Apify`,
+    `${result.profiles.length} profile${result.profiles.length === 1 ? "" : "s"}`,
+    `${result.cached_count} cached`,
+    `${result.scraped_count} extracted`,
   ];
   if (result.missing_urls && result.missing_urls.length > 0) {
-    summaryParts.push(`${result.missing_urls.length} returned no data`);
+    summaryParts.push(`${result.missing_urls.length} missing`);
   }
   el.runSummary.textContent = summaryParts.join(" · ");
 
@@ -489,7 +400,7 @@ function renderResults(result) {
     const roleCompany = [flat.job_title, flat.company_name].filter(Boolean).join(" @ ");
     const sourceBadge =
       profile.source === "cache"
-        ? '<span class="badge badge-cache">Cache ($0)</span>'
+        ? '<span class="badge badge-cache">Cached</span>'
         : '<span class="badge badge-apify">Apify</span>';
 
     const followersText = flat.followers
@@ -520,7 +431,7 @@ function renderResults(result) {
   });
 
   if (typeof result.cached_profiles_count === "number") {
-    el.cacheCountPill.textContent = `Cached: ${result.cached_profiles_count}`;
+    el.cacheCountPill.textContent = `Saved: ${result.cached_profiles_count}`;
   }
   updateStepper();
 }
@@ -567,14 +478,9 @@ async function handleAnalyze(event) {
   clearError();
   syncSavedToken();
 
-  if (!state.user) {
-    showError("Sign in above before extracting LinkedIn profiles.", el.authEmail);
-    return;
-  }
-
   const urls = parseUrls(el.urlsInput.value);
   if (urls.length === 0) {
-    showError("Paste at least one LinkedIn profile URL to extract.", el.urlsInput);
+    showError("Paste at least one LinkedIn profile URL.", el.urlsInput);
     return;
   }
 
@@ -602,6 +508,10 @@ async function handleAnalyze(event) {
     });
 
     const startData = await startRes.json();
+    if (startRes.status === 401) {
+      applyAuthGate(null);
+      return;
+    }
     if (!startRes.ok) {
       const target = /BYOK|token/i.test(startData.detail || "") ? el.apifyToken : el.urlsInput;
       throw Object.assign(new Error(startData.detail || "Failed to start extraction."), { target });
@@ -615,7 +525,7 @@ async function handleAnalyze(event) {
           missing_urls: [],
         })
       );
-      showToast("Served from cache ($0)");
+      showToast("Loaded from cache");
       return;
     }
 
@@ -633,12 +543,10 @@ async function handleAnalyze(event) {
     const startedAt = Date.now();
     while (true) {
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-      setLoading(true, `Scraping via Apify (${elapsedSec}s)…`);
+      setLoading(true, `Extracting (${elapsedSec}s)…`);
 
       if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
-        throw new Error(
-          "Timed out waiting for Apify run to finish. Check your run in Apify Console."
-        );
+        throw new Error("Timed out waiting for extraction.");
       }
 
       await sleep(POLL_INTERVAL_MS);
@@ -654,13 +562,17 @@ async function handleAnalyze(event) {
       });
 
       const pollData = await statusRes.json();
+      if (statusRes.status === 401) {
+        applyAuthGate(null);
+        return;
+      }
       if (!statusRes.ok) {
-        throw new Error(pollData.detail || "Failed while checking Apify run status.");
+        throw new Error(pollData.detail || "Failed while checking run status.");
       }
 
       if (pollData.status === "SUCCEEDED") {
         renderResults(mergeOrderedResults(startData, pollData));
-        showToast("Profiles extracted and cached");
+        showToast("Profiles extracted");
         break;
       }
     }
@@ -680,6 +592,10 @@ async function handleDownloadCsv() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profiles: state.lastResult.profiles }),
   });
+  if (res.status === 401) {
+    applyAuthGate(null);
+    return;
+  }
   if (!res.ok) {
     showError("Failed to generate CSV file.");
     return;
@@ -712,19 +628,19 @@ function handleDownloadJson() {
 }
 
 async function loadCacheTable() {
-  if (!state.user) {
-    showError("Sign in above to browse your saved profile cache.", el.authEmail);
+  const res = await fetch("/api/cache");
+  if (res.status === 401) {
+    applyAuthGate(null);
     return;
   }
-  const res = await fetch("/api/cache");
   const data = await res.json();
   if (!res.ok) {
-    showError(data.detail || "Unable to load cache.");
+    showError(data.detail || "Unable to load saved history.");
     return;
   }
   el.cacheSection.classList.remove("hidden");
   el.cacheTbody.innerHTML = "";
-  el.cacheCountPill.textContent = `Cached: ${data.count}`;
+  el.cacheCountPill.textContent = `Saved: ${data.count}`;
 
   const isEmpty = data.count === 0;
   el.cacheEmpty.classList.toggle("hidden", !isEmpty);
@@ -744,7 +660,7 @@ async function loadCacheTable() {
     `;
     tr.querySelector(".del-cache-btn").addEventListener("click", async () => {
       await fetch(`/api/cache?url=${encodeURIComponent(item.normalized_url)}`, { method: "DELETE" });
-      showToast("Removed from your cache");
+      showToast("Removed from history");
       await loadCacheTable();
     });
     el.cacheTbody.appendChild(tr);
@@ -766,7 +682,7 @@ function initHoldToClear() {
     }
     bar.style.transition = "transform 150ms ease";
     bar.style.transform = "scaleX(0)";
-    label.textContent = "Hold to clear cache";
+    label.textContent = "Hold to clear";
   };
 
   const executeClear = async () => {
@@ -774,8 +690,8 @@ function initHoldToClear() {
     bar.style.transform = "scaleX(0)";
     label.textContent = "Clearing…";
     await fetch("/api/cache", { method: "DELETE" });
-    label.textContent = "Hold to clear cache";
-    showToast("Your saved cache cleared");
+    label.textContent = "Hold to clear";
+    showToast("Saved history cleared");
     await loadCacheTable();
   };
 
@@ -884,8 +800,6 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-initHeroInteractions();
-initConsentBanner();
 initHoldToClear();
 loadSavedToken();
 fetchHealth();

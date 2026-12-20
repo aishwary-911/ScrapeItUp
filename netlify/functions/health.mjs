@@ -11,31 +11,32 @@ export async function handler(event) {
 
   try {
     const user = getSessionUser(event, settings);
-    let databaseBackend = "none";
-    let cachedCount = 0;
 
-    try {
-      const store = createStoreFromSettings(settings);
-      databaseBackend = store.backendName;
-      if (user) {
-        cachedCount = await store.countUserProfiles(user.id);
-      }
-    } catch {
-      databaseBackend = "unconfigured";
+    // Do not expose internal configuration or cache counts to unauthenticated callers.
+    if (!user) {
+      return jsonResponse(
+        200,
+        {
+          status: "ok",
+          authenticated: false,
+          user: null,
+        },
+        event,
+        settings
+      );
     }
+
+    const store = createStoreFromSettings(settings);
+    const cachedCount = await store.countUserProfiles(user.id);
 
     return jsonResponse(
       200,
       {
         status: "ok",
-        runtime: "netlify-functions",
-        authenticated: Boolean(user),
-        user: user || null,
-        byok_required: !Boolean(settings.apifyApiToken),
+        authenticated: true,
+        user,
         server_token_configured: Boolean(settings.apifyApiToken),
-        database_backend: databaseBackend,
         max_urls_per_run: settings.maxUrlsPerRun,
-        max_total_charge_usd: settings.maxTotalChargeUsd,
         cache_ttl_days: settings.cacheTtlDays,
         cached_profiles_count: cachedCount,
       },

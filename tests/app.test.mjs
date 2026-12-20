@@ -216,6 +216,25 @@ test("register, login, per-user cache isolation (IDOR), admin guard, and rate li
   assert.equal(rateLimited.statusCode, 429);
   assert.ok(rateLimited.headers["Retry-After"]);
 
+  // DISABLE_REGISTRATION=true blocks public signups
+  process.env.DISABLE_REGISTRATION = "true";
+  const disabledReg = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.100" },
+    queryStringParameters: { action: "register" },
+    body: JSON.stringify({ email: "blocked@example.com", password: "Password1234!" }),
+  });
+  assert.equal(disabledReg.statusCode, 403);
+  delete process.env.DISABLE_REGISTRATION;
+
+  // Unauthenticated /api/health must not expose internal config details
+  const anonHealth = await healthHandler({ httpMethod: "GET", headers: {} });
+  assert.equal(anonHealth.statusCode, 200);
+  const anonBody = JSON.parse(anonHealth.body);
+  assert.equal(anonBody.authenticated, false);
+  assert.equal("database_backend" in anonBody, false);
+  assert.equal("server_token_configured" in anonBody, false);
+
   // Authenticated health + CSV export work cleanly
   const healthRes = await healthHandler({ httpMethod: "GET", headers: { cookie: cookieA } });
   assert.equal(healthRes.statusCode, 200);

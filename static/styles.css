@@ -570,6 +570,7 @@ label {
   flex: 1 1 240px;
 }
 
+input[type="email"],
 input[type="password"],
 input[type="text"],
 textarea {
@@ -1207,11 +1208,33 @@ td.num {
   margin-top: 20px;
 }
 
-/* Auth Bar & Tabs */
-.auth-card {
+.app-main {
+  min-height: calc(100vh - 150px);
+  padding: 36px 0 48px;
+}
+
+.header-user {
   display: flex;
-  flex-direction: column;
-  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth-gate {
+  padding: 28px 0;
+}
+
+.auth-box {
+  width: min(520px, 100%);
+  margin: 0 auto;
+}
+
+.auth-title,
+.section-heading {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  letter-spacing: -0.015em;
 }
 
 .auth-tabs {
@@ -1239,25 +1262,6 @@ td.num {
 .tab-btn.is-active {
   background: var(--surface-3);
   color: var(--ink);
-}
-
-.auth-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-  align-items: end;
-}
-
-.user-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  border: 1px solid rgba(45, 212, 191, 0.25);
 }
 
 .hidden {

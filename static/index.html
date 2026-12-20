@@ -3,17 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScrapeItUp — Turn LinkedIn Profile URLs into Structured CSV</title>
+  <title>ScrapeItUp — LinkedIn Profile to CSV</title>
   <meta
     name="description"
-    content="Bring your own Apify token, extract public LinkedIn profile fields in batches, cache profiles in Supabase for $0 repeat lookups, and download clean CSV."
+    content="ScrapeItUp LinkedIn profile to CSV extractor."
   />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="ScrapeItUp — LinkedIn Profile URL to CSV Workbench" />
-  <meta
-    property="og:description"
-    content="BYOK LinkedIn profile analyzer powered by Apify, Supabase caching, and instant CSV export."
-  />
+  <meta property="og:title" content="ScrapeItUp" />
   <meta property="og:image" content="/og-image.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -26,7 +22,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <a href="#main-content" class="skip-link">Skip to workbench</a>
+  <a href="#main-content" class="skip-link">Skip to content</a>
   <div class="backdrop-field" aria-hidden="true"></div>
   <div class="backdrop-grain" aria-hidden="true"></div>
 
@@ -42,121 +38,48 @@
         <span class="brand-name">Scrape<span>ItUp</span></span>
       </a>
 
-      <nav class="header-nav" aria-label="Primary">
-        <a href="#workbench" class="nav-link">Workbench</a>
-        <a href="#how-it-works" class="nav-link">How BYOK Works</a>
-        <a href="/privacy.html" class="nav-link">Privacy</a>
-        <a href="/terms.html" class="nav-link">Terms</a>
-      </nav>
-
-      <div class="header-pills">
-        <span id="token-status-pill" class="pill">Checking...</span>
-        <span id="db-status-pill" class="pill">DB: ...</span>
-        <span id="cache-count-pill" class="pill pill-accent">Cached: 0</span>
+      <div id="header-user-controls" class="header-user hidden">
+        <span id="cache-count-pill" class="pill pill-accent">Saved: 0</span>
+        <span id="header-user-email" class="muted"></span>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign out</button>
       </div>
     </div>
   </header>
 
-  <main id="main-content">
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-watermark" aria-hidden="true">SCRAPEITUP</div>
-      <div class="container hero-grid">
-        <div>
-          <p class="eyebrow">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
-            </svg>
-            BYOK LinkedIn to CSV Workbench
-          </p>
-          <h1 id="hero-title">Turn LinkedIn profile URLs into clean, structured CSV.</h1>
-          <p class="hero-copy">
-            Paste one or more public LinkedIn profile URLs, connect your own Apify token, cache responses in Supabase so repeat lookups cost $0, and export every role, skill, and education column ready for Excel.
-          </p>
-          <div class="hero-actions">
-            <a href="#workbench" class="btn btn-primary btn-has-icon">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 12h14m-6-6l6 6-6 6" />
-              </svg>
-              Start extracting profiles
-            </a>
-            <a href="#how-it-works" class="btn btn-ghost">How BYOK works</a>
-          </div>
-          <div class="hero-notes">
-            <span class="hero-note">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20 6L9 17l-5-5" />
-              </svg>
-              No LinkedIn cookies required
-            </span>
-            <span class="hero-note">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20 6L9 17l-5-5" />
-              </svg>
-              $0 cached re-exports
-            </span>
-            <span class="hero-note">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20 6L9 17l-5-5" />
-              </svg>
-              UTF-8 Excel-ready CSV
-            </span>
-          </div>
-        </div>
-
-        <div class="hero-stage">
-          <div class="preview-card" id="hero-preview-card" aria-label="Sample CSV schema preview">
-            <div class="preview-head">
-              <span class="preview-file">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
-                  <path d="M14 2v6h6M8 13h8M8 17h8" />
-                </svg>
-                linkedin_profiles.csv
-              </span>
-              <span class="pill pill-accent" id="limit-pill">Limit: 10 / run</span>
+  <main id="main-content" class="app-main">
+    <section id="auth-gate" class="auth-gate hidden" aria-labelledby="auth-heading">
+      <div class="container">
+        <div class="card auth-box">
+          <div class="card-head">
+            <div>
+              <h1 id="auth-heading" class="auth-title">Sign in to ScrapeItUp</h1>
+              <p class="muted">Authentication is required to access the LinkedIn CSV extractor.</p>
             </div>
-
-            <div class="preview-rows">
-              <div class="preview-row">
-                <span class="preview-key">full_name</span>
-                <span class="preview-val">Satya Nadella</span>
-              </div>
-              <div class="preview-row">
-                <span class="preview-key">headline</span>
-                <span class="preview-val">Chairman and CEO at Microsoft</span>
-              </div>
-              <div class="preview-row">
-                <span class="preview-key">positions_summary</span>
-                <span class="preview-val">Chairman and CEO @ Microsoft (2014-02 - Present)</span>
-              </div>
-              <div class="preview-row">
-                <span class="preview-key">education_summary</span>
-                <span class="preview-val">Chicago Booth - MBA (1994-1996)</span>
-              </div>
-              <div class="preview-row">
-                <span class="preview-key">skills</span>
-                <span class="preview-val">Cloud Computing; Enterprise Software; Strategy</span>
-              </div>
-            </div>
-
-            <div
-              class="glass-lens"
-              id="glass-lens"
-              title="Drag glass lens across preview"
-              aria-hidden="true"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8" />
-                <path d="M21 21l-4.35-4.35" />
-              </svg>
-              25+ flattened CSV columns
+            <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+              <button type="button" class="tab-btn is-active" id="tab-login" role="tab" aria-selected="true">Sign in</button>
+              <button type="button" class="tab-btn" id="tab-register" role="tab" aria-selected="false">Create account</button>
             </div>
           </div>
+
+          <form id="auth-form" class="form-stack" novalidate>
+            <div class="field-group">
+              <label for="auth-email">Email</label>
+              <input type="email" id="auth-email" autocomplete="email" placeholder="you@example.com" required />
+            </div>
+            <div class="field-group">
+              <label for="auth-password">Password <span class="muted">(min 10 characters)</span></label>
+              <input type="password" id="auth-password" autocomplete="current-password" placeholder="••••••••••" required />
+            </div>
+            <div class="actions-bar">
+              <button type="submit" id="auth-submit-btn" class="btn btn-primary">Sign in</button>
+            </div>
+          </form>
+          <div id="auth-error" class="alert alert-error hidden" role="alert"></div>
         </div>
       </div>
     </section>
 
-    <section id="workbench" class="workbench">
+    <section id="workbench" class="workbench hidden" aria-label="LinkedIn to CSV Workbench">
       <div class="container stack-lg">
         <div class="stepper" id="workflow-stepper" aria-label="Extraction progress">
           <div class="step-item is-active" id="step-1">
@@ -169,7 +92,7 @@
           </div>
           <div class="step-item" id="step-3">
             <span class="step-num">3</span>
-            <span>Extract &amp; Cache</span>
+            <span>Extract</span>
           </div>
           <div class="step-item" id="step-4">
             <span class="step-num">4</span>
@@ -177,47 +100,9 @@
           </div>
         </div>
 
-        <section class="card auth-card" id="auth-card" aria-labelledby="auth-heading">
-          <div id="auth-logged-out">
-            <div class="card-head">
-              <div>
-                <h2 id="auth-heading">Sign in to use the workbench</h2>
-                <p class="muted">Accounts keep your saved profile cache isolated so other users cannot read or clear it.</p>
-              </div>
-              <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
-                <button type="button" class="tab-btn is-active" id="tab-login" role="tab" aria-selected="true">Sign in</button>
-                <button type="button" class="tab-btn" id="tab-register" role="tab" aria-selected="false">Create account</button>
-              </div>
-            </div>
-
-            <form id="auth-form" class="auth-grid" novalidate>
-              <div class="field-group">
-                <label for="auth-email">Email</label>
-                <input type="email" id="auth-email" autocomplete="email" placeholder="you@example.com" required />
-              </div>
-              <div class="field-group">
-                <label for="auth-password">Password <span id="password-rule-hint" class="muted">(min 10 chars)</span></label>
-                <input type="password" id="auth-password" autocomplete="current-password" placeholder="••••••••••" required />
-              </div>
-              <div>
-                <button type="submit" id="auth-submit-btn" class="btn btn-primary">Sign in</button>
-              </div>
-            </form>
-            <div id="auth-error" class="alert alert-error hidden" role="alert"></div>
-          </div>
-
-          <div id="auth-logged-in" class="user-bar hidden">
-            <div>
-              <strong id="signed-in-email">Signed in</strong>
-              <span class="muted"> · Session secured via HttpOnly cookie</span>
-            </div>
-            <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign out</button>
-          </div>
-        </section>
-
         <section class="card" id="workbench-card" aria-labelledby="workbench-heading">
           <div class="card-head">
-            <h2 id="workbench-heading">Extraction Workbench</h2>
+            <h1 id="workbench-heading" class="section-heading">LinkedIn Profile Extractor</h1>
             <div class="head-actions">
               <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load sample URLs</button>
               <label class="btn btn-ghost btn-sm" for="url-file-input">
@@ -240,7 +125,7 @@
                   rel="noopener noreferrer"
                   class="text-link"
                 >
-                  Get free $5/mo token
+                  Get Apify token
                 </a>
               </div>
 
@@ -252,14 +137,14 @@
                   autocomplete="off"
                 />
                 <button type="button" id="toggle-token-btn" class="btn btn-ghost btn-sm">Show</button>
-                <button type="button" id="verify-token-btn" class="btn btn-secondary btn-sm">Verify token</button>
+                <button type="button" id="verify-token-btn" class="btn btn-secondary btn-sm">Verify</button>
                 <button type="button" id="forget-token-btn" class="btn btn-ghost btn-sm hidden">Forget</button>
               </div>
 
               <div class="token-meta">
                 <label class="inline-check">
                   <input type="checkbox" id="remember-token" />
-                  <span>Remember token in this browser only (never saved on server)</span>
+                  <span>Remember token in this browser</span>
                 </label>
                 <span id="token-verify-status" aria-live="polite"></span>
               </div>
@@ -273,7 +158,7 @@
               <textarea
                 id="urls-input"
                 rows="5"
-                placeholder="Paste LinkedIn profile URLs (separated by lines, commas, or spaces):&#10;https://www.linkedin.com/in/williamhgates/&#10;https://www.linkedin.com/in/satyanadella/"
+                placeholder="https://www.linkedin.com/in/williamhgates/&#10;https://www.linkedin.com/in/satyanadella/"
                 required
               ></textarea>
             </div>
@@ -283,7 +168,7 @@
                 <input type="checkbox" id="scrape-company" />
                 <span>
                   <strong>Scrape company details</strong>
-                  <small>Fetches linked company page data (uses extra Actor events)</small>
+                  <small>Include linked company page metadata</small>
                 </span>
               </label>
 
@@ -291,7 +176,7 @@
                 <input type="checkbox" id="find-contacts" />
                 <span>
                   <strong>Find email contacts</strong>
-                  <small>Requires a ContactCompass token</small>
+                  <small>Requires ContactCompass token</small>
                 </span>
               </label>
 
@@ -299,7 +184,7 @@
                 <input type="checkbox" id="bypass-cache" />
                 <span>
                   <strong>Bypass cache</strong>
-                  <small>Force fresh Apify scrape even if already cached</small>
+                  <small>Force fresh Apify scrape</small>
                 </span>
               </label>
             </div>
@@ -309,7 +194,7 @@
               <input
                 type="password"
                 id="compass-token"
-                placeholder="Optional ContactCompass token"
+                placeholder="ContactCompass token"
                 autocomplete="off"
               />
             </div>
@@ -319,8 +204,8 @@
                 <span class="spinner hidden" id="analyze-spinner" aria-hidden="true"></span>
                 <span id="analyze-btn-text">Extract profiles</span>
               </button>
-              <button type="button" id="load-cache-btn" class="btn btn-secondary">Browse cache</button>
-              <a href="/api/cache?format=csv" id="export-all-cache-btn" class="btn btn-ghost">Export all cached CSV</a>
+              <button type="button" id="load-cache-btn" class="btn btn-secondary">Saved history</button>
+              <a href="/api/cache?format=csv" id="export-all-cache-btn" class="btn btn-ghost">Export saved CSV</a>
             </div>
           </form>
 
@@ -368,21 +253,20 @@
         <section id="cache-section" class="card hidden" aria-labelledby="cache-heading">
           <div class="card-head">
             <div>
-              <h2 id="cache-heading">Saved Profile Cache</h2>
-              <p class="muted">Previously scraped profiles stored in Supabase. Re-exporting costs $0.</p>
+              <h2 id="cache-heading">Your Saved Profiles</h2>
+              <p class="muted">Private to your account.</p>
             </div>
             <div class="head-actions">
               <button type="button" id="clear-cache-btn" class="btn btn-danger btn-sm">
                 <span class="hold-progress" id="clear-hold-progress"></span>
-                <span id="clear-cache-label">Hold to clear cache</span>
+                <span id="clear-cache-label">Hold to clear</span>
               </button>
               <button type="button" id="close-cache-btn" class="btn btn-ghost btn-sm">Close</button>
             </div>
           </div>
 
           <div id="cache-empty" class="empty-state hidden">
-            <p>No cached profiles yet. Extract any LinkedIn profile above to store it for free repeat exports.</p>
-            <a href="#urls-input" class="btn btn-secondary btn-sm">Add a profile URL</a>
+            <p>No saved profiles yet.</p>
           </div>
 
           <div class="table-wrap" id="cache-table-wrap">
@@ -402,60 +286,14 @@
         </section>
       </div>
     </section>
-
-    <section id="how-it-works" class="info-section" aria-labelledby="how-heading">
-      <div class="container">
-        <h2 id="how-heading" class="section-title">How BYOK Keeps Costs Transparent</h2>
-        <div class="info-grid">
-          <article class="info-card">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="11" width="18" height="11" rx="2" />
-              <path d="M7 11V7a5 5 0 0110 0v4" />
-            </svg>
-            <h3>Your token stays yours</h3>
-            <p>ScrapeItUp sends your Apify token only to Apify for the active job and never saves it on the server. Browser storage is opt-in.</p>
-          </article>
-
-          <article class="info-card">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <ellipse cx="12" cy="5" rx="9" ry="3" />
-              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
-              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
-            </svg>
-            <h3>$0 repeat lookups via Supabase</h3>
-            <p>Fetched profiles are normalized and cached in Supabase so querying the same profile URL again returns instantly without spending credits.</p>
-          </article>
-
-          <article class="info-card">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
-            </svg>
-            <h3>All fields flattened for Excel</h3>
-            <p>Work history, education, skills, certifications, languages, honors, and extra fields are exported in UTF-8 BOM CSV with formula protection.</p>
-          </article>
-        </div>
-      </div>
-    </section>
   </main>
-
-  <div id="consent-banner" class="consent-banner hidden" role="region" aria-label="Storage notice">
-    <div>
-      <strong>Storage Notice:</strong> ScrapeItUp uses zero tracking or ad cookies. Browser <code>localStorage</code> is used only if you opt into remembering your Apify token. See <a href="/privacy.html" class="text-link">Privacy Policy</a>.
-    </div>
-    <div class="consent-actions">
-      <button type="button" id="consent-accept-btn" class="btn btn-primary btn-sm">Got it</button>
-    </div>
-  </div>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>
-        <strong>ScrapeItUp</strong> · BYOK LinkedIn Profile Analyzer · Data deletion available anytime in Cache
-      </div>
+      <div><strong>ScrapeItUp</strong></div>
       <div class="footer-links">
-        <a href="/privacy.html">Privacy Policy</a>
-        <a href="/terms.html">Terms of Service</a>
-        <a href="/sitemap.xml">Sitemap</a>
+        <a href="/privacy.html">Privacy</a>
+        <a href="/terms.html">Terms</a>
       </div>
     </div>
   </footer>

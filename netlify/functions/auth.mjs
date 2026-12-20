@@ -64,6 +64,9 @@ export async function handler(event) {
     const body = parseJsonBody(event);
 
     if (action === "register") {
+      if (process.env.DISABLE_REGISTRATION === "true") {
+        throw new HttpError(403, "Public registration is disabled.");
+      }
       await enforceRateLimit({
         store,
         event,
