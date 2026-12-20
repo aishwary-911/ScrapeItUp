@@ -1,22 +1,45 @@
 import { startAnalysis } from "./lib/apify.mjs";
-import { createCacheFromSettings } from "./lib/cache.mjs";
+import { requireAuth } from "./lib/auth.mjs";
+import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { flattenProfile } from "./lib/csv.mjs";
-import { errorResponse, jsonResponse, parseJsonBody } from "./lib/http.mjs";
+import {
+  assertSameOriginOrAllowed,
+  errorResponse,
+  handlePreflight,
+  jsonResponse,
+  parseJsonBody,
+} from "./lib/http.mjs";
+import { enforceRateLimit } from "./lib/rateLimit.mjs";
 
 export async function handler(event) {
-  if (event.httpMethod !== "POST") {
-    return jsonResponse(405, { detail: "Method not allowed" });
+  const settings = getSettings();
+  if (event.httpMethod === "OPTIONS") {
+    return handlePreflight(event, settings);
   }
-  try {
-    const body = parseJsonBody(event);
-    const settings = getSettings();
-    const cache = createCacheFromSettings(settings);
+  if (event.httpMethod !== "POST") {
+    return jsonResponse(405, { detail: "Method not allowed" }, event, settings);
+  }
 
+  try {
+    assertSameOriginOrAllowed(event, settings);
+    const user = requireAuth(event, settings);
+    const store = createStoreFromSettings(settings);
+
+    await enforceRateLimit({
+      store,
+      event,
+      bucket: "analyze-start",
+      limit: 15,
+      windowSec: settings.rateLimitWindowSec,
+    });
+
+    const body = parseJsonBody(event);
     const result = await startAnalysis({
       rawUrls: body.urls,
+      userId: user.id,
       settings,
-      cache,
+      store,
       apifyToken: body.apify_token || "",
       scrapeCompany: Boolean(body.scrape_company),
       findContacts: Boolean(body.find_contacts),
@@ -27,8 +50,8 @@ export async function handler(event) {
     result.flattened_cached_profiles = result.cached_profiles.map((p) =>
       flattenProfile(p.data, p.normalized_url)
     );
-    return jsonResponse(200, result);
+    return jsonResponse(200, result, event, settings);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, event, settings);
   }
 }

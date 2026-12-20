@@ -36,9 +36,9 @@
           If you check "Remember token in this browser only", the token is saved locally in your own browser's <code>localStorage</code> and can be erased anytime by clicking <strong>Forget</strong>.
         </p>
 
-        <h2>2. Cached Profile Data</h2>
+        <h2>2. Accounts &amp; Cached Profile Data</h2>
         <p>
-          To help prevent duplicate Apify charges, normalized LinkedIn profile URLs and the public profile JSON returned by Apify are stored in the configured cache database (Supabase PostgreSQL) for the configured retention period (default 30 days).
+          Account passwords are hashed using <code>scrypt</code> with unique random salts, and sessions use <code>HttpOnly</code>, <code>SameSite=Lax</code> cookies. Extracted public LinkedIn profile JSON is cached in Supabase with Row Level Security enabled and scoped per user account so only you can view or delete your saved history.
         </p>
 
         <h2>3. Cookies &amp; Trackers</h2>

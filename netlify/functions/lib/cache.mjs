@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 
+import { HttpError } from "./http.mjs";
+
 const { Pool } = pg;
 
 function ensureSslInUrl(databaseUrl) {
@@ -16,31 +18,128 @@ function isWithinTtl(fetchedAt, ttlDays) {
   return fetchedMs >= cutoffMs;
 }
 
-class NoopCache {
+/**
+ * In-memory store used ONLY in local dev/unit tests when no database env vars are configured.
+ */
+export class MemoryStore {
   constructor() {
-    this.backendName = "none";
+    this.backendName = "memory_dev";
+    this.usersByEmail = new Map();
+    this.usersById = new Map();
+    this.profiles = new Map();
+    this.userLinks = new Map(); // userId -> Set<normalizedUrl>
+    this.rateLimits = new Map();
   }
-  async get() {
-    return null;
+
+  async findUserByEmail(email) {
+    return this.usersByEmail.get(email) || null;
   }
-  async upsert(normalizedUrl, slug, data) {
-    return new Date().toISOString();
+
+  async createUser({ id, email, passwordHash, role = "user" }) {
+    if (this.usersByEmail.has(email)) {
+      throw new HttpError(409, "An account with this email already exists.");
+    }
+    const user = {
+      id,
+      email,
+      password_hash: passwordHash,
+      role,
+      created_at: new Date().toISOString(),
+    };
+    this.usersByEmail.set(email, user);
+    this.usersById.set(id, user);
+    return user;
   }
-  async listAll() {
-    return [];
+
+  async getCachedProfile(normalizedUrl, ttlDays) {
+    const entry = this.profiles.get(normalizedUrl);
+    if (!entry || !isWithinTtl(entry.fetched_at, ttlDays)) return null;
+    return entry;
   }
-  async count() {
-    return 0;
+
+  async upsertProfile(normalizedUrl, slug, data) {
+    const fetchedAt = new Date().toISOString();
+    this.profiles.set(normalizedUrl, { data, slug, fetched_at: fetchedAt });
+    return fetchedAt;
   }
-  async delete() {
-    return false;
+
+  async linkUserProfile(userId, normalizedUrl) {
+    if (!this.userLinks.has(userId)) {
+      this.userLinks.set(userId, new Set());
+    }
+    this.userLinks.get(userId).add(normalizedUrl);
   }
-  async clear() {
-    return 0;
+
+  async listUserProfiles(userId) {
+    const urls = this.userLinks.get(userId) || new Set();
+    const out = [];
+    for (const normalized_url of urls) {
+      const entry = this.profiles.get(normalized_url);
+      if (entry) {
+        out.push({
+          normalized_url,
+          slug: entry.slug,
+          data: entry.data,
+          fetched_at: entry.fetched_at,
+        });
+      }
+    }
+    return out.sort((a, b) => b.fetched_at.localeCompare(a.fetched_at));
+  }
+
+  async countUserProfiles(userId) {
+    return (await this.listUserProfiles(userId)).length;
+  }
+
+  async deleteUserProfile(userId, normalizedUrl) {
+    const urls = this.userLinks.get(userId);
+    if (!urls) return false;
+    return urls.delete(normalizedUrl);
+  }
+
+  async clearUserProfiles(userId) {
+    const urls = this.userLinks.get(userId);
+    const count = urls ? urls.size : 0;
+    this.userLinks.delete(userId);
+    return count;
+  }
+
+  async listAllProfilesAdmin() {
+    return [...this.profiles.entries()].map(([normalized_url, entry]) => ({
+      normalized_url,
+      slug: entry.slug,
+      data: entry.data,
+      fetched_at: entry.fetched_at,
+    }));
+  }
+
+  async clearAllProfilesAdmin() {
+    const count = this.profiles.size;
+    this.profiles.clear();
+    this.userLinks.clear();
+    return count;
+  }
+
+  async consumeRateLimit(key, limit, windowSec) {
+    const now = Date.now();
+    const existing = this.rateLimits.get(key);
+    if (!existing || now - existing.windowStartMs >= windowSec * 1000) {
+      this.rateLimits.set(key, { windowStartMs: now, count: 1 });
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (existing.count >= limit) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((existing.windowStartMs + windowSec * 1000 - now) / 1000)
+      );
+      return { allowed: false, retryAfterSec };
+    }
+    existing.count += 1;
+    return { allowed: true, retryAfterSec: 0 };
   }
 }
 
-class SupabaseRestCache {
+class SupabaseRestStore {
   constructor(url, serviceKey) {
     this.backendName = "supabase_rest";
     this.client = createClient(url, serviceKey, {
@@ -48,14 +147,39 @@ class SupabaseRestCache {
     });
   }
 
-  async get(normalizedUrl, ttlDays) {
+  async findUserByEmail(email) {
+    const { data, error } = await this.client
+      .from("users")
+      .select("id, email, password_hash, role, created_at")
+      .eq("email", email)
+      .maybeSingle();
+    if (error) throw new Error("Supabase user lookup failed");
+    return data || null;
+  }
+
+  async createUser({ id, email, passwordHash, role = "user" }) {
+    const { data, error } = await this.client
+      .from("users")
+      .insert({ id, email, password_hash: passwordHash, role })
+      .select("id, email, role, created_at")
+      .single();
+    if (error) {
+      if (error.code === "23505") {
+        throw new HttpError(409, "An account with this email already exists.");
+      }
+      throw new Error("Supabase user insert failed");
+    }
+    return data;
+  }
+
+  async getCachedProfile(normalizedUrl, ttlDays) {
     const { data, error } = await this.client
       .from("profile_cache")
       .select("raw_json, fetched_at")
       .eq("normalized_url", normalizedUrl)
       .maybeSingle();
 
-    if (error) throw new Error(`Supabase read failed: ${error.message}`);
+    if (error) throw new Error("Supabase cache read failed");
     if (!data || !isWithinTtl(data.fetched_at, ttlDays)) return null;
     return {
       data: data.raw_json,
@@ -63,7 +187,7 @@ class SupabaseRestCache {
     };
   }
 
-  async upsert(normalizedUrl, slug, rawJson) {
+  async upsertProfile(normalizedUrl, slug, rawJson) {
     const fetchedAt = new Date().toISOString();
     const { error } = await this.client.from("profile_cache").upsert(
       {
@@ -74,17 +198,74 @@ class SupabaseRestCache {
       },
       { onConflict: "normalized_url" }
     );
-    if (error) throw new Error(`Supabase write failed: ${error.message}`);
+    if (error) throw new Error("Supabase cache write failed");
     return fetchedAt;
   }
 
-  async listAll() {
+  async linkUserProfile(userId, normalizedUrl) {
+    const { error } = await this.client
+      .from("user_profiles")
+      .upsert(
+        { user_id: userId, normalized_url: normalizedUrl },
+        { onConflict: "user_id,normalized_url" }
+      );
+    if (error) throw new Error("Supabase user_profiles link failed");
+  }
+
+  async listUserProfiles(userId) {
+    const { data, error } = await this.client
+      .from("user_profiles")
+      .select("normalized_url, profile_cache(slug, raw_json, fetched_at)")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false });
+
+    if (error) throw new Error("Supabase user_profiles list failed");
+    return (data || [])
+      .filter((row) => row.profile_cache)
+      .map((row) => ({
+        normalized_url: row.normalized_url,
+        slug: row.profile_cache.slug,
+        data: row.profile_cache.raw_json,
+        fetched_at: new Date(row.profile_cache.fetched_at).toISOString(),
+      }));
+  }
+
+  async countUserProfiles(userId) {
+    const { count, error } = await this.client
+      .from("user_profiles")
+      .select("*", { count: "exact", head: true })
+      .eq("user_id", userId);
+    if (error) throw new Error("Supabase user_profiles count failed");
+    return count || 0;
+  }
+
+  async deleteUserProfile(userId, normalizedUrl) {
+    const { data, error } = await this.client
+      .from("user_profiles")
+      .delete()
+      .eq("user_id", userId)
+      .eq("normalized_url", normalizedUrl)
+      .select("normalized_url");
+    if (error) throw new Error("Supabase user_profiles delete failed");
+    return Array.isArray(data) && data.length > 0;
+  }
+
+  async clearUserProfiles(userId) {
+    const { data, error } = await this.client
+      .from("user_profiles")
+      .delete()
+      .eq("user_id", userId)
+      .select("normalized_url");
+    if (error) throw new Error("Supabase user_profiles clear failed");
+    return Array.isArray(data) ? data.length : 0;
+  }
+
+  async listAllProfilesAdmin() {
     const { data, error } = await this.client
       .from("profile_cache")
       .select("normalized_url, slug, raw_json, fetched_at")
       .order("fetched_at", { ascending: false });
-
-    if (error) throw new Error(`Supabase list failed: ${error.message}`);
+    if (error) throw new Error("Supabase admin list failed");
     return (data || []).map((row) => ({
       normalized_url: row.normalized_url,
       slug: row.slug,
@@ -93,39 +274,53 @@ class SupabaseRestCache {
     }));
   }
 
-  async count() {
-    const { count, error } = await this.client
-      .from("profile_cache")
-      .select("*", { count: "exact", head: true });
-
-    if (error) throw new Error(`Supabase count failed: ${error.message}`);
-    return count || 0;
-  }
-
-  async delete(normalizedUrl) {
-    const { data, error } = await this.client
-      .from("profile_cache")
-      .delete()
-      .eq("normalized_url", normalizedUrl)
-      .select("normalized_url");
-
-    if (error) throw new Error(`Supabase delete failed: ${error.message}`);
-    return Array.isArray(data) && data.length > 0;
-  }
-
-  async clear() {
+  async clearAllProfilesAdmin() {
     const { data, error } = await this.client
       .from("profile_cache")
       .delete()
       .neq("normalized_url", "")
       .select("normalized_url");
-
-    if (error) throw new Error(`Supabase clear failed: ${error.message}`);
+    if (error) throw new Error("Supabase admin clear failed");
     return Array.isArray(data) ? data.length : 0;
+  }
+
+  async consumeRateLimit(key, limit, windowSec) {
+    const now = Date.now();
+    const { data: existing, error } = await this.client
+      .from("rate_limits")
+      .select("window_start, count")
+      .eq("bucket_key", key)
+      .maybeSingle();
+
+    if (error) throw new Error("Supabase rate limit read failed");
+
+    if (!existing || now - new Date(existing.window_start).getTime() >= windowSec * 1000) {
+      const { error: upsertErr } = await this.client.from("rate_limits").upsert(
+        { bucket_key: key, window_start: new Date(now).toISOString(), count: 1 },
+        { onConflict: "bucket_key" }
+      );
+      if (upsertErr) throw new Error("Supabase rate limit write failed");
+      return { allowed: true, retryAfterSec: 0 };
+    }
+
+    if (existing.count >= limit) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((new Date(existing.window_start).getTime() + windowSec * 1000 - now) / 1000)
+      );
+      return { allowed: false, retryAfterSec };
+    }
+
+    const { error: incErr } = await this.client
+      .from("rate_limits")
+      .update({ count: existing.count + 1 })
+      .eq("bucket_key", key);
+    if (incErr) throw new Error("Supabase rate limit update failed");
+    return { allowed: true, retryAfterSec: 0 };
   }
 }
 
-class PostgresCache {
+class PostgresStore {
   constructor(databaseUrl) {
     this.backendName = "supabase_postgres";
     this.pool = new Pool({
@@ -136,9 +331,16 @@ class PostgresCache {
     this.initialized = false;
   }
 
-  async ensureTable() {
+  async ensureTables() {
     if (this.initialized) return;
     await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
       CREATE TABLE IF NOT EXISTS profile_cache (
         normalized_url TEXT PRIMARY KEY,
         slug TEXT NOT NULL,
@@ -146,12 +348,53 @@ class PostgresCache {
         fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS idx_profile_cache_slug ON profile_cache(slug);
+      CREATE TABLE IF NOT EXISTS user_profiles (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        normalized_url TEXT NOT NULL REFERENCES profile_cache(normalized_url) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, normalized_url)
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_profiles_user_id ON user_profiles(user_id);
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        window_start TIMESTAMPTZ NOT NULL,
+        count INTEGER NOT NULL DEFAULT 1
+      );
+      ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE profile_cache ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
     `);
     this.initialized = true;
   }
 
-  async get(normalizedUrl, ttlDays) {
-    await this.ensureTable();
+  async findUserByEmail(email) {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      "SELECT id, email, password_hash, role, created_at FROM users WHERE email = $1",
+      [email]
+    );
+    return res.rows[0] || null;
+  }
+
+  async createUser({ id, email, passwordHash, role = "user" }) {
+    await this.ensureTables();
+    try {
+      const res = await this.pool.query(
+        "INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, role, created_at",
+        [id, email, passwordHash, role]
+      );
+      return res.rows[0];
+    } catch (err) {
+      if (err?.code === "23505") {
+        throw new HttpError(409, "An account with this email already exists.");
+      }
+      throw err;
+    }
+  }
+
+  async getCachedProfile(normalizedUrl, ttlDays) {
+    await this.ensureTables();
     const res = await this.pool.query(
       "SELECT raw_json, fetched_at FROM profile_cache WHERE normalized_url = $1",
       [normalizedUrl]
@@ -164,8 +407,8 @@ class PostgresCache {
     };
   }
 
-  async upsert(normalizedUrl, slug, rawJson) {
-    await this.ensureTable();
+  async upsertProfile(normalizedUrl, slug, rawJson) {
+    await this.ensureTables();
     const fetchedAt = new Date().toISOString();
     await this.pool.query(
       `
@@ -181,8 +424,64 @@ class PostgresCache {
     return fetchedAt;
   }
 
-  async listAll() {
-    await this.ensureTable();
+  async linkUserProfile(userId, normalizedUrl) {
+    await this.ensureTables();
+    await this.pool.query(
+      `
+      INSERT INTO user_profiles (user_id, normalized_url)
+      VALUES ($1, $2)
+      ON CONFLICT (user_id, normalized_url) DO NOTHING
+      `,
+      [userId, normalizedUrl]
+    );
+  }
+
+  async listUserProfiles(userId) {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      `
+      SELECT up.normalized_url, pc.slug, pc.raw_json, pc.fetched_at
+      FROM user_profiles up
+      JOIN profile_cache pc ON pc.normalized_url = up.normalized_url
+      WHERE up.user_id = $1
+      ORDER BY up.created_at DESC
+      `,
+      [userId]
+    );
+    return res.rows.map((row) => ({
+      normalized_url: row.normalized_url,
+      slug: row.slug,
+      data: row.raw_json,
+      fetched_at: new Date(row.fetched_at).toISOString(),
+    }));
+  }
+
+  async countUserProfiles(userId) {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      "SELECT COUNT(*)::int AS cnt FROM user_profiles WHERE user_id = $1",
+      [userId]
+    );
+    return res.rows[0]?.cnt || 0;
+  }
+
+  async deleteUserProfile(userId, normalizedUrl) {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      "DELETE FROM user_profiles WHERE user_id = $1 AND normalized_url = $2",
+      [userId, normalizedUrl]
+    );
+    return (res.rowCount || 0) > 0;
+  }
+
+  async clearUserProfiles(userId) {
+    await this.ensureTables();
+    const res = await this.pool.query("DELETE FROM user_profiles WHERE user_id = $1", [userId]);
+    return res.rowCount || 0;
+  }
+
+  async listAllProfilesAdmin() {
+    await this.ensureTables();
     const res = await this.pool.query(
       "SELECT normalized_url, slug, raw_json, fetched_at FROM profile_cache ORDER BY fetched_at DESC"
     );
@@ -194,34 +493,59 @@ class PostgresCache {
     }));
   }
 
-  async count() {
-    await this.ensureTable();
-    const res = await this.pool.query("SELECT COUNT(*)::int AS cnt FROM profile_cache");
-    return res.rows[0]?.cnt || 0;
-  }
-
-  async delete(normalizedUrl) {
-    await this.ensureTable();
-    const res = await this.pool.query(
-      "DELETE FROM profile_cache WHERE normalized_url = $1",
-      [normalizedUrl]
-    );
-    return (res.rowCount || 0) > 0;
-  }
-
-  async clear() {
-    await this.ensureTable();
+  async clearAllProfilesAdmin() {
+    await this.ensureTables();
     const res = await this.pool.query("DELETE FROM profile_cache");
     return res.rowCount || 0;
   }
+
+  async consumeRateLimit(key, limit, windowSec) {
+    await this.ensureTables();
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - windowSec * 1000);
+    const res = await this.pool.query(
+      `
+      INSERT INTO rate_limits (bucket_key, window_start, count)
+      VALUES ($1, $2::timestamptz, 1)
+      ON CONFLICT (bucket_key) DO UPDATE SET
+        count = CASE
+          WHEN rate_limits.window_start < $3::timestamptz THEN 1
+          ELSE rate_limits.count + 1
+        END,
+        window_start = CASE
+          WHEN rate_limits.window_start < $3::timestamptz THEN $2::timestamptz
+          ELSE rate_limits.window_start
+        END
+      RETURNING window_start, count
+      `,
+      [key, now.toISOString(), cutoff.toISOString()]
+    );
+    const row = res.rows[0];
+    if (row.count > limit) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((new Date(row.window_start).getTime() + windowSec * 1000 - now.getTime()) / 1000)
+      );
+      return { allowed: false, retryAfterSec };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
 }
 
-export function createCacheFromSettings(settings) {
+const DEV_FALLBACK_STORE = new MemoryStore();
+
+export function createStoreFromSettings(settings) {
   if (settings.supabaseUrl && settings.supabaseServiceRoleKey) {
-    return new SupabaseRestCache(settings.supabaseUrl, settings.supabaseServiceRoleKey);
+    return new SupabaseRestStore(settings.supabaseUrl, settings.supabaseServiceRoleKey);
   }
   if (settings.databaseUrl) {
-    return new PostgresCache(settings.databaseUrl);
+    return new PostgresStore(settings.databaseUrl);
   }
-  return new NoopCache();
+  if (settings.isProd) {
+    throw new HttpError(
+      503,
+      "Database is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+    );
+  }
+  return DEV_FALLBACK_STORE;
 }

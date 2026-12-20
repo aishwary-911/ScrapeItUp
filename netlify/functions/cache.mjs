@@ -1,50 +1,101 @@
-import { createCacheFromSettings } from "./lib/cache.mjs";
+import { requireAdmin, requireAuth } from "./lib/auth.mjs";
+import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { flattenProfile, profilesToCsvString } from "./lib/csv.mjs";
-import { csvResponse, errorResponse, jsonResponse } from "./lib/http.mjs";
+import {
+  assertSameOriginOrAllowed,
+  csvResponse,
+  errorResponse,
+  handlePreflight,
+  jsonResponse,
+} from "./lib/http.mjs";
+import { enforceRateLimit } from "./lib/rateLimit.mjs";
 import { normalizeLinkedinUrl } from "./lib/url.mjs";
 
 export async function handler(event) {
+  const settings = getSettings();
+  if (event.httpMethod === "OPTIONS") {
+    return handlePreflight(event, settings);
+  }
+
   try {
-    const settings = getSettings();
-    const cache = createCacheFromSettings(settings);
+    assertSameOriginOrAllowed(event, settings);
+    const user = requireAuth(event, settings);
+    const store = createStoreFromSettings(settings);
+
+    await enforceRateLimit({
+      store,
+      event,
+      bucket: "cache",
+      limit: 60,
+      windowSec: settings.rateLimitWindowSec,
+    });
+
     const params = event.queryStringParameters || {};
+    const isAdminScope = params.scope === "all";
+    if (isAdminScope) {
+      requireAdmin(event, settings, user);
+    }
 
     if (event.httpMethod === "GET") {
-      const items = await cache.listAll();
+      const items = isAdminScope
+        ? await store.listAllProfilesAdmin()
+        : await store.listUserProfiles(user.id);
+
       if (params.format === "csv") {
         if (items.length === 0) {
-          return jsonResponse(404, { detail: "No cached profiles to export." });
+          return jsonResponse(404, { detail: "No cached profiles to export." }, event, settings);
         }
-        return csvResponse(profilesToCsvString(items), "linkedin_cached_profiles.csv");
+        return csvResponse(
+          profilesToCsvString(items),
+          "linkedin_cached_profiles.csv",
+          event,
+          settings
+        );
       }
 
       const flattened = items.map((item) =>
         flattenProfile(item.data, item.normalized_url)
       );
-      return jsonResponse(200, {
-        count: items.length,
-        database_backend: cache.backendName,
-        profiles: items,
-        flattened_profiles: flattened,
-      });
+      return jsonResponse(
+        200,
+        {
+          count: items.length,
+          database_backend: store.backendName,
+          profiles: items,
+          flattened_profiles: flattened,
+        },
+        event,
+        settings
+      );
     }
 
     if (event.httpMethod === "DELETE") {
+      if (isAdminScope) {
+        const deleted = await store.clearAllProfilesAdmin();
+        return jsonResponse(200, { deleted, remaining: 0 }, event, settings);
+      }
+
       if (params.url) {
         const { normalizedUrl } = normalizeLinkedinUrl(params.url);
-        const deleted = await cache.delete(normalizedUrl);
-        return jsonResponse(200, {
-          deleted: deleted ? 1 : 0,
-          remaining: await cache.count(),
-        });
+        const deleted = await store.deleteUserProfile(user.id, normalizedUrl);
+        return jsonResponse(
+          200,
+          {
+            deleted: deleted ? 1 : 0,
+            remaining: await store.countUserProfiles(user.id),
+          },
+          event,
+          settings
+        );
       }
-      const deleted = await cache.clear();
-      return jsonResponse(200, { deleted, remaining: 0 });
+
+      const deleted = await store.clearUserProfiles(user.id);
+      return jsonResponse(200, { deleted, remaining: 0 }, event, settings);
     }
 
-    return jsonResponse(405, { detail: "Method not allowed" });
+    return jsonResponse(405, { detail: "Method not allowed" }, event, settings);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, event, settings);
   }
 }

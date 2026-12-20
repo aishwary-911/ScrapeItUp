@@ -177,7 +177,45 @@
           </div>
         </div>
 
-        <section class="card" aria-labelledby="workbench-heading">
+        <section class="card auth-card" id="auth-card" aria-labelledby="auth-heading">
+          <div id="auth-logged-out">
+            <div class="card-head">
+              <div>
+                <h2 id="auth-heading">Sign in to use the workbench</h2>
+                <p class="muted">Accounts keep your saved profile cache isolated so other users cannot read or clear it.</p>
+              </div>
+              <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+                <button type="button" class="tab-btn is-active" id="tab-login" role="tab" aria-selected="true">Sign in</button>
+                <button type="button" class="tab-btn" id="tab-register" role="tab" aria-selected="false">Create account</button>
+              </div>
+            </div>
+
+            <form id="auth-form" class="auth-grid" novalidate>
+              <div class="field-group">
+                <label for="auth-email">Email</label>
+                <input type="email" id="auth-email" autocomplete="email" placeholder="you@example.com" required />
+              </div>
+              <div class="field-group">
+                <label for="auth-password">Password <span id="password-rule-hint" class="muted">(min 10 chars)</span></label>
+                <input type="password" id="auth-password" autocomplete="current-password" placeholder="••••••••••" required />
+              </div>
+              <div>
+                <button type="submit" id="auth-submit-btn" class="btn btn-primary">Sign in</button>
+              </div>
+            </form>
+            <div id="auth-error" class="alert alert-error hidden" role="alert"></div>
+          </div>
+
+          <div id="auth-logged-in" class="user-bar hidden">
+            <div>
+              <strong id="signed-in-email">Signed in</strong>
+              <span class="muted"> · Session secured via HttpOnly cookie</span>
+            </div>
+            <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign out</button>
+          </div>
+        </section>
+
+        <section class="card" id="workbench-card" aria-labelledby="workbench-heading">
           <div class="card-head">
             <h2 id="workbench-heading">Extraction Workbench</h2>
             <div class="head-actions">
@@ -206,7 +244,7 @@
                 </a>
               </div>
 
-              <div class="token-row" style="margin-top: 8px;">
+              <div class="token-row mt-8">
                 <input
                   type="password"
                   id="apify-token"
@@ -400,6 +438,15 @@
     </section>
   </main>
 
+  <div id="consent-banner" class="consent-banner hidden" role="region" aria-label="Storage notice">
+    <div>
+      <strong>Storage Notice:</strong> ScrapeItUp uses zero tracking or ad cookies. Browser <code>localStorage</code> is used only if you opt into remembering your Apify token. See <a href="/privacy.html" class="text-link">Privacy Policy</a>.
+    </div>
+    <div class="consent-actions">
+      <button type="button" id="consent-accept-btn" class="btn btn-primary btn-sm">Got it</button>
+    </div>
+  </div>
+
   <footer class="site-footer">
     <div class="container footer-inner">
       <div>
@@ -427,15 +474,6 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-
-  <div id="consent-banner" class="consent-banner hidden" role="region" aria-label="Storage notice">
-    <div>
-      <strong>Storage Notice:</strong> ScrapeItUp uses zero tracking or ad cookies. Browser <code>localStorage</code> is used only if you opt into remembering your Apify token. See <a href="/privacy.html" class="text-link">Privacy Policy</a>.
-    </div>
-    <div class="consent-actions">
-      <button type="button" id="consent-accept-btn" class="btn btn-primary btn-sm">Got it</button>
-    </div>
-  </div>
 
   <script src="app.js"></script>
 </body>

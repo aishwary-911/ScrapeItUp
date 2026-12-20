@@ -9,6 +9,8 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matc
 const state = {
   lastResult: null,
   health: null,
+  user: null,
+  authMode: "login",
   activeModalRaw: null,
   toastTimer: null,
   isAnalyzing: false,
@@ -19,6 +21,17 @@ const el = {
   dbStatusPill: document.getElementById("db-status-pill"),
   cacheCountPill: document.getElementById("cache-count-pill"),
   limitPill: document.getElementById("limit-pill"),
+  authLoggedOut: document.getElementById("auth-logged-out"),
+  authLoggedIn: document.getElementById("auth-logged-in"),
+  tabLogin: document.getElementById("tab-login"),
+  tabRegister: document.getElementById("tab-register"),
+  authForm: document.getElementById("auth-form"),
+  authEmail: document.getElementById("auth-email"),
+  authPassword: document.getElementById("auth-password"),
+  authSubmitBtn: document.getElementById("auth-submit-btn"),
+  authError: document.getElementById("auth-error"),
+  signedInEmail: document.getElementById("signed-in-email"),
+  logoutBtn: document.getElementById("logout-btn"),
   tokenOptionalHint: document.getElementById("token-optional-hint"),
   apifyToken: document.getElementById("apify-token"),
   toggleTokenBtn: document.getElementById("toggle-token-btn"),
@@ -78,6 +91,19 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function sanitizeHttpUrl(rawUrl, fallback = "#") {
+  if (!rawUrl || typeof rawUrl !== "string") return fallback;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch {
+    // reject malformed or non-HTTP(S) URIs such as javascript:
+  }
+  return fallback;
+}
+
 function showToast(message) {
   if (!el.toast) return;
   el.toast.textContent = message;
@@ -93,6 +119,77 @@ function shakeElement(target) {
   target.classList.remove("shake");
   void target.offsetWidth;
   target.classList.add("shake");
+}
+
+function updateAuthUI(user) {
+  state.user = user || null;
+  const signedIn = Boolean(state.user);
+  el.authLoggedOut.classList.toggle("hidden", signedIn);
+  el.authLoggedIn.classList.toggle("hidden", !signedIn);
+  if (signedIn) {
+    el.signedInEmail.textContent = state.user.email;
+    el.authError.classList.add("hidden");
+  }
+}
+
+function setAuthMode(mode) {
+  state.authMode = mode;
+  const isLogin = mode === "login";
+  el.tabLogin.classList.toggle("is-active", isLogin);
+  el.tabRegister.classList.toggle("is-active", !isLogin);
+  el.tabLogin.setAttribute("aria-selected", String(isLogin));
+  el.tabRegister.setAttribute("aria-selected", String(!isLogin));
+  el.authSubmitBtn.textContent = isLogin ? "Sign in" : "Create account";
+  el.authPassword.setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
+  el.authError.classList.add("hidden");
+}
+
+async function handleAuthSubmit(event) {
+  event.preventDefault();
+  el.authError.classList.add("hidden");
+
+  const email = el.authEmail.value.trim();
+  const password = el.authPassword.value;
+  if (!email || !password) {
+    el.authError.textContent = "Enter both email and password.";
+    el.authError.classList.remove("hidden");
+    shakeElement(el.authForm);
+    return;
+  }
+
+  el.authSubmitBtn.disabled = true;
+  try {
+    const action = state.authMode === "register" ? "register" : "login";
+    const res = await fetch(`/api/auth?action=${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "Authentication failed.");
+    }
+    el.authPassword.value = "";
+    updateAuthUI(data.user);
+    await fetchHealth();
+    showToast(action === "register" ? "Account created and signed in" : "Signed in");
+  } catch (err) {
+    el.authError.textContent = err.message;
+    el.authError.classList.remove("hidden");
+    shakeElement(el.authForm);
+  } finally {
+    el.authSubmitBtn.disabled = false;
+  }
+}
+
+async function handleLogout() {
+  await fetch("/api/auth?action=logout", { method: "POST" });
+  updateAuthUI(null);
+  el.cacheSection.classList.add("hidden");
+  el.resultsSection.classList.add("hidden");
+  state.lastResult = null;
+  await fetchHealth();
+  showToast("Signed out");
 }
 
 function updateStepper() {
@@ -242,7 +339,7 @@ function clearError() {
   el.errorBanner.classList.add("hidden");
 }
 
-function setLoading(loading, label = "Extracting...") {
+function setLoading(loading, label = "Extracting…") {
   state.isAnalyzing = loading;
   el.analyzeBtn.disabled = loading;
   el.analyzeSpinner.classList.toggle("hidden", !loading);
@@ -263,6 +360,7 @@ async function fetchHealth() {
     const res = await fetch("/api/health");
     const data = await res.json();
     state.health = data;
+    updateAuthUI(data.user);
 
     el.cacheCountPill.textContent = `Cached: ${data.cached_profiles_count}`;
     el.limitPill.textContent = `Limit: ${data.max_urls_per_run} / run`;
@@ -270,6 +368,9 @@ async function fetchHealth() {
     if (data.database_backend === "supabase_rest" || data.database_backend === "supabase_postgres") {
       el.dbStatusPill.textContent = "DB: Supabase";
       el.dbStatusPill.className = "pill pill-accent";
+    } else if (data.database_backend === "memory_dev") {
+      el.dbStatusPill.textContent = "DB: Local Dev";
+      el.dbStatusPill.className = "pill";
     } else {
       el.dbStatusPill.textContent = "DB: Not Configured";
       el.dbStatusPill.className = "pill pill-warn";
@@ -292,6 +393,10 @@ async function fetchHealth() {
 }
 
 async function handleVerifyToken() {
+  if (!state.user) {
+    showError("Sign in above before verifying your Apify token.", el.authEmail);
+    return;
+  }
   const token = el.apifyToken.value.trim();
   if (!token) {
     el.tokenVerifyStatus.textContent = "Paste an Apify token first.";
@@ -369,8 +474,9 @@ function renderResults(result) {
   }
   el.runSummary.textContent = summaryParts.join(" · ");
 
-  if (result.dataset_url) {
-    el.datasetLink.href = result.dataset_url;
+  const safeDatasetUrl = sanitizeHttpUrl(result.dataset_url, "");
+  if (safeDatasetUrl) {
+    el.datasetLink.href = safeDatasetUrl;
     el.datasetLink.classList.remove("hidden");
   } else {
     el.datasetLink.classList.add("hidden");
@@ -390,10 +496,15 @@ function renderResults(result) {
       ? Number(flat.followers).toLocaleString("en-US")
       : "—";
 
+    const safeProfileUrl = sanitizeHttpUrl(
+      flat.profile_url,
+      sanitizeHttpUrl(profile.normalized_url, "#")
+    );
+
     tr.innerHTML = `
       <td>
         <strong>${escapeHtml(flat.full_name || profile.slug || "Unknown")}</strong><br />
-        <a href="${escapeHtml(flat.profile_url || profile.normalized_url)}" target="_blank" rel="noopener noreferrer" class="text-link">LinkedIn profile</a>
+        <a href="${escapeHtml(safeProfileUrl)}" target="_blank" rel="noopener noreferrer" class="text-link">LinkedIn profile</a>
       </td>
       <td>${escapeHtml(flat.headline || "—")}</td>
       <td>${escapeHtml(roleCompany || "—")}</td>
@@ -455,6 +566,11 @@ async function handleAnalyze(event) {
   event.preventDefault();
   clearError();
   syncSavedToken();
+
+  if (!state.user) {
+    showError("Sign in above before extracting LinkedIn profiles.", el.authEmail);
+    return;
+  }
 
   const urls = parseUrls(el.urlsInput.value);
   if (urls.length === 0) {
@@ -596,8 +712,16 @@ function handleDownloadJson() {
 }
 
 async function loadCacheTable() {
+  if (!state.user) {
+    showError("Sign in above to browse your saved profile cache.", el.authEmail);
+    return;
+  }
   const res = await fetch("/api/cache");
   const data = await res.json();
+  if (!res.ok) {
+    showError(data.detail || "Unable to load cache.");
+    return;
+  }
   el.cacheSection.classList.remove("hidden");
   el.cacheTbody.innerHTML = "";
   el.cacheCountPill.textContent = `Cached: ${data.count}`;
@@ -609,9 +733,10 @@ async function loadCacheTable() {
 
   data.profiles.forEach((item, idx) => {
     const flat = data.flattened_profiles[idx] || {};
+    const safeUrl = sanitizeHttpUrl(item.normalized_url, "#");
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><a href="${escapeHtml(item.normalized_url)}" target="_blank" rel="noopener noreferrer" class="text-link">${escapeHtml(item.normalized_url)}</a></td>
+      <td><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="text-link">${escapeHtml(safeUrl)}</a></td>
       <td>${escapeHtml(flat.full_name || "—")}</td>
       <td>${escapeHtml(flat.headline || "—")}</td>
       <td class="tabular">${escapeHtml(item.fetched_at.slice(0, 19).replace("T", " "))}</td>
@@ -619,7 +744,7 @@ async function loadCacheTable() {
     `;
     tr.querySelector(".del-cache-btn").addEventListener("click", async () => {
       await fetch(`/api/cache?url=${encodeURIComponent(item.normalized_url)}`, { method: "DELETE" });
-      showToast("Removed from cache");
+      showToast("Removed from your cache");
       await loadCacheTable();
     });
     el.cacheTbody.appendChild(tr);
@@ -650,7 +775,7 @@ function initHoldToClear() {
     label.textContent = "Clearing…";
     await fetch("/api/cache", { method: "DELETE" });
     label.textContent = "Hold to clear cache";
-    showToast("Cache cleared");
+    showToast("Your saved cache cleared");
     await loadCacheTable();
   };
 
@@ -665,7 +790,6 @@ function initHoldToClear() {
   btn.addEventListener("pointerleave", cancelHold);
   btn.addEventListener("pointercancel", cancelHold);
 
-  // Keyboard accessibility path for Hold-to-Clear
   btn.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -681,6 +805,11 @@ function initHoldToClear() {
     if (e.key === "Enter" || e.key === " ") cancelHold();
   });
 }
+
+el.tabLogin.addEventListener("click", () => setAuthMode("login"));
+el.tabRegister.addEventListener("click", () => setAuthMode("register"));
+el.authForm.addEventListener("submit", handleAuthSubmit);
+el.logoutBtn.addEventListener("click", handleLogout);
 
 el.toggleTokenBtn.addEventListener("click", () => {
   const isPass = el.apifyToken.type === "password";
