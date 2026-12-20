@@ -1,0 +1,10 @@
+[build]
+  publish = "static"
+
+# Replace https://YOUR-RENDER-BACKEND.onrender.com with your deployed
+# FastAPI backend URL (Render / Railway / Fly.io), then push to GitHub.
+[[redirects]]
+  from = "/api/*"
+  to = "https://YOUR-RENDER-BACKEND.onrender.com/api/:splat"
+  status = 200
+  force = true

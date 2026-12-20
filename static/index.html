@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LinkedIn Profile Analyzer (BYOK) → CSV</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">in</div>
+        <div>
+          <h1>LinkedIn Profile Analyzer</h1>
+          <p class="subtitle">BYOK Apify Python integration · Supabase/SQLite cache ($0 repeats) · CSV export</p>
+        </div>
+      </div>
+      <div class="status-pills">
+        <span id="token-status-pill" class="pill pill-neutral">Checking config...</span>
+        <span id="db-status-pill" class="pill pill-neutral">DB: ...</span>
+        <span id="cache-count-pill" class="pill pill-accent">Cached: 0</span>
+        <span id="limit-pill" class="pill pill-neutral">Limit: 10 / run</span>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <section class="card input-card">
+        <div class="card-header">
+          <h2>1. Bring Your Own Apify Key (BYOK) &amp; Enter Profile URLs</h2>
+          <div class="header-actions">
+            <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load Sample URLs</button>
+            <label class="btn btn-ghost btn-sm upload-label">
+              Import .txt / .csv
+              <input type="file" id="url-file-input" accept=".txt,.csv" hidden />
+            </label>
+          </div>
+        </div>
+
+        <form id="analyze-form" class="form-stack">
+          <div class="field-group byok-panel">
+            <div class="label-row">
+              <label for="apify-token">Your Apify API Token <span id="token-optional-hint" class="muted">(BYOK)</span></label>
+              <a href="https://console.apify.com/settings/integrations" target="_blank" rel="noopener noreferrer" class="text-link">Get free $5/mo token ↗</a>
+            </div>
+            <div class="token-row">
+              <input
+                type="password"
+                id="apify-token"
+                placeholder="apify_api_..."
+                autocomplete="off"
+              />
+              <button type="button" id="toggle-token-btn" class="btn btn-ghost btn-sm">Show</button>
+              <button type="button" id="verify-token-btn" class="btn btn-secondary btn-sm">Verify</button>
+              <button type="button" id="forget-token-btn" class="btn btn-ghost btn-sm hidden">Forget</button>
+            </div>
+            <div class="token-meta-row">
+              <label class="inline-check">
+                <input type="checkbox" id="remember-token" />
+                <span>Remember token in this browser only (never stored on server)</span>
+              </label>
+              <span id="token-verify-status" class="muted"></span>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label for="urls-input">LinkedIn Profile URLs</label>
+              <span id="url-count-hint" class="muted">0 profile URLs detected</span>
+            </div>
+            <textarea
+              id="urls-input"
+              rows="6"
+              placeholder="Paste one or more LinkedIn profile URLs (one per line or comma-separated):&#10;https://www.linkedin.com/in/williamhgates/&#10;https://www.linkedin.com/in/satyanadella/"
+              required
+            ></textarea>
+          </div>
+
+          <div class="options-grid">
+            <label class="checkbox-card">
+              <input type="checkbox" id="scrape-company" />
+              <span>
+                <strong>Scrape Company Details</strong>
+                <small>Fetch linked company page metadata (may use extra Actor events)</small>
+              </span>
+            </label>
+
+            <label class="checkbox-card">
+              <input type="checkbox" id="find-contacts" />
+              <span>
+                <strong>Find Contacts (Email)</strong>
+                <small>Uses ContactCompass token if available</small>
+              </span>
+            </label>
+
+            <label class="checkbox-card">
+              <input type="checkbox" id="bypass-cache" />
+              <span>
+                <strong>Bypass Cache</strong>
+                <small>Force fresh Apify scrape even if cached</small>
+              </span>
+            </label>
+          </div>
+
+          <div id="compass-group" class="field-group hidden">
+            <label for="compass-token">ContactCompass API Token</label>
+            <input
+              type="password"
+              id="compass-token"
+              placeholder="Optional ContactCompass token (or set CONTACT_COMPASS_TOKEN in .env)"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="actions-bar">
+            <button type="submit" id="analyze-btn" class="btn btn-primary">
+              <span class="spinner hidden" id="analyze-spinner"></span>
+              <span id="analyze-btn-text">Analyze Profiles</span>
+            </button>
+            <button type="button" id="load-cache-btn" class="btn btn-secondary">
+              Browse Cached Profiles
+            </button>
+            <a href="/api/cache/export-csv" id="export-all-cache-btn" class="btn btn-ghost">
+              Export All Cached CSV
+            </a>
+          </div>
+        </form>
+
+        <div id="error-banner" class="alert alert-error hidden"></div>
+      </section>
+
+      <section id="results-section" class="card results-card hidden">
+        <div class="card-header">
+          <div>
+            <h2>2. Results &amp; CSV Export</h2>
+            <p id="run-summary" class="muted"></p>
+          </div>
+          <div class="header-actions">
+            <a id="dataset-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">
+              Apify Dataset ↗
+            </a>
+            <button type="button" id="download-json-btn" class="btn btn-secondary btn-sm">Download JSON</button>
+            <button type="button" id="download-csv-btn" class="btn btn-primary btn-sm">Download CSV</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Headline</th>
+                <th>Role &amp; Company</th>
+                <th>Location</th>
+                <th>Followers</th>
+                <th>Source</th>
+                <th>Inspect</th>
+              </tr>
+            </thead>
+            <tbody id="results-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="cache-section" class="card results-card hidden">
+        <div class="card-header">
+          <div>
+            <h2>Profile Cache</h2>
+            <p class="muted">Previously scraped profiles stored in your database—re-exporting costs $0.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" id="clear-cache-btn" class="btn btn-danger btn-sm">Clear Cache</button>
+            <button type="button" id="close-cache-btn" class="btn btn-ghost btn-sm">Close</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Profile URL</th>
+                <th>Name</th>
+                <th>Headline</th>
+                <th>Fetched At (UTC)</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="cache-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title">Profile Details</h3>
+        <button type="button" id="close-modal-btn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
