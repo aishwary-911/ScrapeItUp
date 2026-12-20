@@ -3,202 +3,437 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkedIn Profile Analyzer (BYOK) → CSV</title>
+  <title>ScrapeItUp — Turn LinkedIn Profile URLs into Structured CSV</title>
+  <meta
+    name="description"
+    content="Bring your own Apify token, extract public LinkedIn profile fields in batches, cache profiles in Supabase for $0 repeat lookups, and download clean CSV."
+  />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="ScrapeItUp — LinkedIn Profile URL to CSV Workbench" />
+  <meta
+    property="og:description"
+    content="BYOK LinkedIn profile analyzer powered by Apify, Supabase caching, and instant CSV export."
+  />
+  <meta property="og:image" content="/og-image.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="page-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark">in</div>
-        <div>
-          <h1>LinkedIn Profile Analyzer</h1>
-          <p class="subtitle">BYOK Apify integration · Netlify Functions + Supabase cache ($0 repeats) · CSV export</p>
-        </div>
-      </div>
-      <div class="status-pills">
-        <span id="token-status-pill" class="pill pill-neutral">Checking config...</span>
-        <span id="db-status-pill" class="pill pill-neutral">DB: ...</span>
-        <span id="cache-count-pill" class="pill pill-accent">Cached: 0</span>
-        <span id="limit-pill" class="pill pill-neutral">Limit: 10 / run</span>
-      </div>
-    </header>
+  <a href="#main-content" class="skip-link">Skip to workbench</a>
+  <div class="backdrop-field" aria-hidden="true"></div>
+  <div class="backdrop-grain" aria-hidden="true"></div>
 
-    <main class="main-grid">
-      <section class="card input-card">
-        <div class="card-header">
-          <h2>1. Bring Your Own Apify Key (BYOK) &amp; Enter Profile URLs</h2>
-          <div class="header-actions">
-            <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load Sample URLs</button>
-            <label class="btn btn-ghost btn-sm upload-label">
-              Import .txt / .csv
-              <input type="file" id="url-file-input" accept=".txt,.csv" hidden />
-            </label>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="/" class="brand-link" aria-label="ScrapeItUp home">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="16" fill="#11191D" />
+          <rect x="2" y="2" width="60" height="60" rx="14" stroke="#2DD4BF" stroke-opacity="0.45" stroke-width="2" />
+          <path d="M18 22h28M18 32h20M18 42h14" stroke="#EFF6F5" stroke-width="4.5" stroke-linecap="round" />
+          <path d="M40 36l6 6 8-10" stroke="#2DD4BF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="brand-name">Scrape<span>ItUp</span></span>
+      </a>
+
+      <nav class="header-nav" aria-label="Primary">
+        <a href="#workbench" class="nav-link">Workbench</a>
+        <a href="#how-it-works" class="nav-link">How BYOK Works</a>
+        <a href="/privacy.html" class="nav-link">Privacy</a>
+        <a href="/terms.html" class="nav-link">Terms</a>
+      </nav>
+
+      <div class="header-pills">
+        <span id="token-status-pill" class="pill">Checking...</span>
+        <span id="db-status-pill" class="pill">DB: ...</span>
+        <span id="cache-count-pill" class="pill pill-accent">Cached: 0</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-watermark" aria-hidden="true">SCRAPEITUP</div>
+      <div class="container hero-grid">
+        <div>
+          <p class="eyebrow">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83" />
+            </svg>
+            BYOK LinkedIn to CSV Workbench
+          </p>
+          <h1 id="hero-title">Turn LinkedIn profile URLs into clean, structured CSV.</h1>
+          <p class="hero-copy">
+            Paste one or more public LinkedIn profile URLs, connect your own Apify token, cache responses in Supabase so repeat lookups cost $0, and export every role, skill, and education column ready for Excel.
+          </p>
+          <div class="hero-actions">
+            <a href="#workbench" class="btn btn-primary btn-has-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14m-6-6l6 6-6 6" />
+              </svg>
+              Start extracting profiles
+            </a>
+            <a href="#how-it-works" class="btn btn-ghost">How BYOK works</a>
+          </div>
+          <div class="hero-notes">
+            <span class="hero-note">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+              No LinkedIn cookies required
+            </span>
+            <span class="hero-note">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+              $0 cached re-exports
+            </span>
+            <span class="hero-note">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+              UTF-8 Excel-ready CSV
+            </span>
           </div>
         </div>
 
-        <form id="analyze-form" class="form-stack">
-          <div class="field-group byok-panel">
-            <div class="label-row">
-              <label for="apify-token">Your Apify API Token <span id="token-optional-hint" class="muted">(BYOK)</span></label>
-              <a href="https://console.apify.com/settings/integrations" target="_blank" rel="noopener noreferrer" class="text-link">Get free $5/mo token ↗</a>
+        <div class="hero-stage">
+          <div class="preview-card" id="hero-preview-card" aria-label="Sample CSV schema preview">
+            <div class="preview-head">
+              <span class="preview-file">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+                  <path d="M14 2v6h6M8 13h8M8 17h8" />
+                </svg>
+                linkedin_profiles.csv
+              </span>
+              <span class="pill pill-accent" id="limit-pill">Limit: 10 / run</span>
             </div>
-            <div class="token-row">
+
+            <div class="preview-rows">
+              <div class="preview-row">
+                <span class="preview-key">full_name</span>
+                <span class="preview-val">Satya Nadella</span>
+              </div>
+              <div class="preview-row">
+                <span class="preview-key">headline</span>
+                <span class="preview-val">Chairman and CEO at Microsoft</span>
+              </div>
+              <div class="preview-row">
+                <span class="preview-key">positions_summary</span>
+                <span class="preview-val">Chairman and CEO @ Microsoft (2014-02 - Present)</span>
+              </div>
+              <div class="preview-row">
+                <span class="preview-key">education_summary</span>
+                <span class="preview-val">Chicago Booth - MBA (1994-1996)</span>
+              </div>
+              <div class="preview-row">
+                <span class="preview-key">skills</span>
+                <span class="preview-val">Cloud Computing; Enterprise Software; Strategy</span>
+              </div>
+            </div>
+
+            <div
+              class="glass-lens"
+              id="glass-lens"
+              title="Drag glass lens across preview"
+              aria-hidden="true"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <path d="M21 21l-4.35-4.35" />
+              </svg>
+              25+ flattened CSV columns
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="workbench" class="workbench">
+      <div class="container stack-lg">
+        <div class="stepper" id="workflow-stepper" aria-label="Extraction progress">
+          <div class="step-item is-active" id="step-1">
+            <span class="step-num">1</span>
+            <span>Apify Token</span>
+          </div>
+          <div class="step-item" id="step-2">
+            <span class="step-num">2</span>
+            <span>Profile URLs</span>
+          </div>
+          <div class="step-item" id="step-3">
+            <span class="step-num">3</span>
+            <span>Extract &amp; Cache</span>
+          </div>
+          <div class="step-item" id="step-4">
+            <span class="step-num">4</span>
+            <span>Export CSV</span>
+          </div>
+        </div>
+
+        <section class="card" aria-labelledby="workbench-heading">
+          <div class="card-head">
+            <h2 id="workbench-heading">Extraction Workbench</h2>
+            <div class="head-actions">
+              <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load sample URLs</button>
+              <label class="btn btn-ghost btn-sm" for="url-file-input">
+                Import .txt or .csv
+                <input type="file" id="url-file-input" accept=".txt,.csv" hidden />
+              </label>
+            </div>
+          </div>
+
+          <form id="analyze-form" class="form-stack" novalidate>
+            <div class="field-panel">
+              <div class="label-row">
+                <label for="apify-token">
+                  Apify API token
+                  <span id="token-optional-hint" class="muted">(required for uncached profiles)</span>
+                </label>
+                <a
+                  href="https://console.apify.com/settings/integrations"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-link"
+                >
+                  Get free $5/mo token
+                </a>
+              </div>
+
+              <div class="token-row" style="margin-top: 8px;">
+                <input
+                  type="password"
+                  id="apify-token"
+                  placeholder="apify_api_..."
+                  autocomplete="off"
+                />
+                <button type="button" id="toggle-token-btn" class="btn btn-ghost btn-sm">Show</button>
+                <button type="button" id="verify-token-btn" class="btn btn-secondary btn-sm">Verify token</button>
+                <button type="button" id="forget-token-btn" class="btn btn-ghost btn-sm hidden">Forget</button>
+              </div>
+
+              <div class="token-meta">
+                <label class="inline-check">
+                  <input type="checkbox" id="remember-token" />
+                  <span>Remember token in this browser only (never saved on server)</span>
+                </label>
+                <span id="token-verify-status" aria-live="polite"></span>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="urls-input">LinkedIn profile URLs</label>
+                <span id="url-count-hint" class="muted tabular" aria-live="polite">0 profile URLs detected</span>
+              </div>
+              <textarea
+                id="urls-input"
+                rows="5"
+                placeholder="Paste LinkedIn profile URLs (separated by lines, commas, or spaces):&#10;https://www.linkedin.com/in/williamhgates/&#10;https://www.linkedin.com/in/satyanadella/"
+                required
+              ></textarea>
+            </div>
+
+            <div class="options-grid">
+              <label class="option-card">
+                <input type="checkbox" id="scrape-company" />
+                <span>
+                  <strong>Scrape company details</strong>
+                  <small>Fetches linked company page data (uses extra Actor events)</small>
+                </span>
+              </label>
+
+              <label class="option-card">
+                <input type="checkbox" id="find-contacts" />
+                <span>
+                  <strong>Find email contacts</strong>
+                  <small>Requires a ContactCompass token</small>
+                </span>
+              </label>
+
+              <label class="option-card">
+                <input type="checkbox" id="bypass-cache" />
+                <span>
+                  <strong>Bypass cache</strong>
+                  <small>Force fresh Apify scrape even if already cached</small>
+                </span>
+              </label>
+            </div>
+
+            <div id="compass-group" class="field-group hidden">
+              <label for="compass-token">ContactCompass API token</label>
               <input
                 type="password"
-                id="apify-token"
-                placeholder="apify_api_..."
+                id="compass-token"
+                placeholder="Optional ContactCompass token"
                 autocomplete="off"
               />
-              <button type="button" id="toggle-token-btn" class="btn btn-ghost btn-sm">Show</button>
-              <button type="button" id="verify-token-btn" class="btn btn-secondary btn-sm">Verify</button>
-              <button type="button" id="forget-token-btn" class="btn btn-ghost btn-sm hidden">Forget</button>
             </div>
-            <div class="token-meta-row">
-              <label class="inline-check">
-                <input type="checkbox" id="remember-token" />
-                <span>Remember token in this browser only (never stored on server)</span>
-              </label>
-              <span id="token-verify-status" class="muted"></span>
+
+            <div class="actions-bar">
+              <button type="submit" id="analyze-btn" class="btn btn-primary">
+                <span class="spinner hidden" id="analyze-spinner" aria-hidden="true"></span>
+                <span id="analyze-btn-text">Extract profiles</span>
+              </button>
+              <button type="button" id="load-cache-btn" class="btn btn-secondary">Browse cache</button>
+              <a href="/api/cache?format=csv" id="export-all-cache-btn" class="btn btn-ghost">Export all cached CSV</a>
+            </div>
+          </form>
+
+          <div id="error-banner" class="alert alert-error hidden" role="alert"></div>
+          <div id="skeleton-loader" class="skeleton-wrap hidden" aria-hidden="true">
+            <div class="skeleton-row"></div>
+            <div class="skeleton-row"></div>
+            <div class="skeleton-row"></div>
+          </div>
+        </section>
+
+        <section id="results-section" class="card hidden" aria-labelledby="results-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="results-heading">Extracted Profiles</h2>
+              <p id="run-summary" class="muted tabular" aria-live="polite"></p>
+            </div>
+            <div class="head-actions">
+              <a id="dataset-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">
+                Apify dataset
+              </a>
+              <button type="button" id="download-json-btn" class="btn btn-secondary btn-sm">Download JSON</button>
+              <button type="button" id="download-csv-btn" class="btn btn-primary btn-sm">Download CSV</button>
             </div>
           </div>
 
-          <div class="field-group">
-            <div class="label-row">
-              <label for="urls-input">LinkedIn Profile URLs</label>
-              <span id="url-count-hint" class="muted">0 profile URLs detected</span>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Headline</th>
+                  <th>Role &amp; Company</th>
+                  <th>Location</th>
+                  <th class="num">Followers</th>
+                  <th>Source</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="results-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="cache-section" class="card hidden" aria-labelledby="cache-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="cache-heading">Saved Profile Cache</h2>
+              <p class="muted">Previously scraped profiles stored in Supabase. Re-exporting costs $0.</p>
             </div>
-            <textarea
-              id="urls-input"
-              rows="6"
-              placeholder="Paste one or more LinkedIn profile URLs (one per line or comma-separated):&#10;https://www.linkedin.com/in/williamhgates/&#10;https://www.linkedin.com/in/satyanadella/"
-              required
-            ></textarea>
+            <div class="head-actions">
+              <button type="button" id="clear-cache-btn" class="btn btn-danger btn-sm">
+                <span class="hold-progress" id="clear-hold-progress"></span>
+                <span id="clear-cache-label">Hold to clear cache</span>
+              </button>
+              <button type="button" id="close-cache-btn" class="btn btn-ghost btn-sm">Close</button>
+            </div>
           </div>
 
-          <div class="options-grid">
-            <label class="checkbox-card">
-              <input type="checkbox" id="scrape-company" />
-              <span>
-                <strong>Scrape Company Details</strong>
-                <small>Fetch linked company page metadata (may use extra Actor events)</small>
-              </span>
-            </label>
-
-            <label class="checkbox-card">
-              <input type="checkbox" id="find-contacts" />
-              <span>
-                <strong>Find Contacts (Email)</strong>
-                <small>Uses ContactCompass token if available</small>
-              </span>
-            </label>
-
-            <label class="checkbox-card">
-              <input type="checkbox" id="bypass-cache" />
-              <span>
-                <strong>Bypass Cache</strong>
-                <small>Force fresh Apify scrape even if cached</small>
-              </span>
-            </label>
+          <div id="cache-empty" class="empty-state hidden">
+            <p>No cached profiles yet. Extract any LinkedIn profile above to store it for free repeat exports.</p>
+            <a href="#urls-input" class="btn btn-secondary btn-sm">Add a profile URL</a>
           </div>
 
-          <div id="compass-group" class="field-group hidden">
-            <label for="compass-token">ContactCompass API Token</label>
-            <input
-              type="password"
-              id="compass-token"
-              placeholder="Optional ContactCompass token (or set CONTACT_COMPASS_TOKEN in .env)"
-              autocomplete="off"
-            />
+          <div class="table-wrap" id="cache-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Profile URL</th>
+                  <th>Name</th>
+                  <th>Headline</th>
+                  <th>Fetched (UTC)</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="cache-tbody"></tbody>
+            </table>
           </div>
+        </section>
+      </div>
+    </section>
 
-          <div class="actions-bar">
-            <button type="submit" id="analyze-btn" class="btn btn-primary">
-              <span class="spinner hidden" id="analyze-spinner"></span>
-              <span id="analyze-btn-text">Analyze Profiles</span>
-            </button>
-            <button type="button" id="load-cache-btn" class="btn btn-secondary">
-              Browse Cached Profiles
-            </button>
-            <a href="/api/cache?format=csv" id="export-all-cache-btn" class="btn btn-ghost">
-              Export All Cached CSV
-            </a>
-          </div>
-        </form>
+    <section id="how-it-works" class="info-section" aria-labelledby="how-heading">
+      <div class="container">
+        <h2 id="how-heading" class="section-title">How BYOK Keeps Costs Transparent</h2>
+        <div class="info-grid">
+          <article class="info-card">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" />
+              <path d="M7 11V7a5 5 0 0110 0v4" />
+            </svg>
+            <h3>Your token stays yours</h3>
+            <p>ScrapeItUp sends your Apify token only to Apify for the active job and never saves it on the server. Browser storage is opt-in.</p>
+          </article>
 
-        <div id="error-banner" class="alert alert-error hidden"></div>
-      </section>
+          <article class="info-card">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+            </svg>
+            <h3>$0 repeat lookups via Supabase</h3>
+            <p>Fetched profiles are normalized and cached in Supabase so querying the same profile URL again returns instantly without spending credits.</p>
+          </article>
 
-      <section id="results-section" class="card results-card hidden">
-        <div class="card-header">
-          <div>
-            <h2>2. Results &amp; CSV Export</h2>
-            <p id="run-summary" class="muted"></p>
-          </div>
-          <div class="header-actions">
-            <a id="dataset-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">
-              Apify Dataset ↗
-            </a>
-            <button type="button" id="download-json-btn" class="btn btn-secondary btn-sm">Download JSON</button>
-            <button type="button" id="download-csv-btn" class="btn btn-primary btn-sm">Download CSV</button>
-          </div>
+          <article class="info-card">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+            </svg>
+            <h3>All fields flattened for Excel</h3>
+            <p>Work history, education, skills, certifications, languages, honors, and extra fields are exported in UTF-8 BOM CSV with formula protection.</p>
+          </article>
         </div>
+      </div>
+    </section>
+  </main>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Headline</th>
-                <th>Role &amp; Company</th>
-                <th>Location</th>
-                <th>Followers</th>
-                <th>Source</th>
-                <th>Inspect</th>
-              </tr>
-            </thead>
-            <tbody id="results-tbody"></tbody>
-          </table>
-        </div>
-      </section>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>ScrapeItUp</strong> · BYOK LinkedIn Profile Analyzer · Data deletion available anytime in Cache
+      </div>
+      <div class="footer-links">
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Service</a>
+        <a href="/sitemap.xml">Sitemap</a>
+      </div>
+    </div>
+  </footer>
 
-      <section id="cache-section" class="card results-card hidden">
-        <div class="card-header">
-          <div>
-            <h2>Profile Cache</h2>
-            <p class="muted">Previously scraped profiles stored in your database—re-exporting costs $0.</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" id="clear-cache-btn" class="btn btn-danger btn-sm">Clear Cache</button>
-            <button type="button" id="close-cache-btn" class="btn btn-ghost btn-sm">Close</button>
-          </div>
-        </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Profile URL</th>
-                <th>Name</th>
-                <th>Headline</th>
-                <th>Fetched At (UTC)</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="cache-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-  </div>
-
-  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="detail-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" inert>
     <div class="modal-card">
-      <div class="modal-header">
+      <div class="modal-head">
         <h3 id="modal-title">Profile Details</h3>
-        <button type="button" id="close-modal-btn" class="btn btn-ghost btn-sm">✕</button>
+        <div class="head-actions">
+          <button type="button" id="copy-json-btn" class="btn btn-secondary btn-sm">Copy JSON</button>
+          <button type="button" id="close-modal-btn" class="btn btn-ghost btn-sm" aria-label="Close profile details">Close</button>
+        </div>
       </div>
       <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="consent-banner" class="consent-banner hidden" role="region" aria-label="Storage notice">
+    <div>
+      <strong>Storage Notice:</strong> ScrapeItUp uses zero tracking or ad cookies. Browser <code>localStorage</code> is used only if you opt into remembering your Apify token. See <a href="/privacy.html" class="text-link">Privacy Policy</a>.
+    </div>
+    <div class="consent-actions">
+      <button type="button" id="consent-accept-btn" class="btn btn-primary btn-sm">Got it</button>
     </div>
   </div>
 
