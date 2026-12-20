@@ -1,4 +1,6 @@
 const STORAGE_KEY = "linkedin_analyzer_apify_token";
+const POLL_INTERVAL_MS = 2500;
+const MAX_POLL_WAIT_MS = 180000;
 
 const state = {
   lastResult: null,
@@ -48,6 +50,10 @@ const el = {
   closeModalBtn: document.getElementById("close-modal-btn"),
 };
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function loadSavedToken() {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) {
@@ -91,10 +97,10 @@ function clearError() {
   el.errorBanner.classList.add("hidden");
 }
 
-function setLoading(loading) {
+function setLoading(loading, label = "Scraping & Caching...") {
   el.analyzeBtn.disabled = loading;
   el.analyzeSpinner.classList.toggle("hidden", !loading);
-  el.analyzeBtnText.textContent = loading ? "Scraping & Caching..." : "Analyze Profiles";
+  el.analyzeBtnText.textContent = loading ? label : "Analyze Profiles";
 }
 
 function escapeHtml(value) {
@@ -113,10 +119,14 @@ async function fetchHealth() {
 
     el.cacheCountPill.textContent = `Cached: ${data.cached_profiles_count}`;
     el.limitPill.textContent = `Limit: ${data.max_urls_per_run} / run · TTL ${data.cache_ttl_days}d`;
-    el.dbStatusPill.textContent =
-      data.database_backend === "supabase_postgres" ? "DB: Supabase Postgres" : "DB: Local SQLite";
-    el.dbStatusPill.className =
-      data.database_backend === "supabase_postgres" ? "pill pill-accent" : "pill pill-ok";
+
+    if (data.database_backend === "supabase_rest" || data.database_backend === "supabase_postgres") {
+      el.dbStatusPill.textContent = "DB: Supabase";
+      el.dbStatusPill.className = "pill pill-accent";
+    } else {
+      el.dbStatusPill.textContent = "DB: Not Configured";
+      el.dbStatusPill.className = "pill pill-warn";
+    }
 
     if (data.server_token_configured) {
       el.tokenStatusPill.textContent = "BYOK + Server Fallback";
@@ -127,8 +137,8 @@ async function fetchHealth() {
       el.tokenStatusPill.className = "pill pill-warn";
       el.tokenOptionalHint.textContent = "(required for uncached profiles)";
     }
-  } catch (err) {
-    el.tokenStatusPill.textContent = "Backend unreachable";
+  } catch {
+    el.tokenStatusPill.textContent = "API unreachable";
     el.tokenStatusPill.className = "pill pill-warn";
   }
 }
@@ -239,6 +249,43 @@ function renderResults(result) {
   }
 }
 
+function mergeOrderedResults(startData, pollData) {
+  const byUrl = new Map();
+  const flatByUrl = new Map();
+
+  (startData.cached_profiles || []).forEach((p, i) => {
+    byUrl.set(p.normalized_url, p);
+    flatByUrl.set(p.normalized_url, (startData.flattened_cached_profiles || [])[i] || {});
+  });
+
+  (pollData.scraped_profiles || []).forEach((p, i) => {
+    byUrl.set(p.normalized_url, p);
+    flatByUrl.set(p.normalized_url, (pollData.flattened_scraped_profiles || [])[i] || {});
+  });
+
+  const profiles = [];
+  const flattened_profiles = [];
+  for (const normUrl of startData.ordered_urls || []) {
+    if (byUrl.has(normUrl)) {
+      profiles.push(byUrl.get(normUrl));
+      flattened_profiles.push(flatByUrl.get(normUrl));
+    }
+  }
+
+  return {
+    profiles,
+    flattened_profiles,
+    cached_count: (startData.cached_profiles || []).length,
+    scraped_count: (pollData.scraped_profiles || []).length,
+    missing_urls: pollData.missing_urls || [],
+    dataset_url: pollData.dataset_url || startData.dataset_url || null,
+    cached_profiles_count:
+      typeof pollData.cached_profiles_count === "number"
+        ? pollData.cached_profiles_count
+        : startData.cached_profiles_count,
+  };
+}
+
 async function handleAnalyze(event) {
   event.preventDefault();
   clearError();
@@ -250,14 +297,16 @@ async function handleAnalyze(event) {
     return;
   }
 
-  setLoading(true);
+  const apifyToken = el.apifyToken.value.trim();
+  setLoading(true, "Checking cache & starting...");
+
   try {
-    const res = await fetch("/api/analyze", {
+    const startRes = await fetch("/api/analyze-start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         urls,
-        apify_token: el.apifyToken.value.trim(),
+        apify_token: apifyToken,
         scrape_company: el.scrapeCompany.checked,
         find_contacts: el.findContacts.checked,
         contact_compass_token: el.compassToken.value.trim(),
@@ -265,11 +314,68 @@ async function handleAnalyze(event) {
       }),
     });
 
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.detail || "Failed to analyze profiles.");
+    const startData = await startRes.json();
+    if (!startRes.ok) {
+      throw new Error(startData.detail || "Failed to start profile analysis.");
     }
-    renderResults(data);
+
+    // All requested URLs were served from cache!
+    if (!startData.run_id) {
+      renderResults(
+        mergeOrderedResults(startData, {
+          scraped_profiles: [],
+          flattened_scraped_profiles: [],
+          missing_urls: [],
+        })
+      );
+      return;
+    }
+
+    // Show cached hits immediately if there's a partial cache hit
+    if ((startData.cached_profiles || []).length > 0) {
+      renderResults(
+        mergeOrderedResults(startData, {
+          scraped_profiles: [],
+          flattened_scraped_profiles: [],
+          missing_urls: [],
+          dataset_url: startData.dataset_url,
+        })
+      );
+    }
+
+    const startedAt = Date.now();
+    while (true) {
+      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+      setLoading(true, `Scraping via Apify (${elapsedSec}s)...`);
+
+      if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
+        throw new Error(
+          "Timed out waiting for Apify run to finish. Check your run in Apify Console."
+        );
+      }
+
+      await sleep(POLL_INTERVAL_MS);
+
+      const statusRes = await fetch("/api/analyze-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          run_id: startData.run_id,
+          uncached_urls: startData.uncached_urls,
+          apify_token: apifyToken,
+        }),
+      });
+
+      const pollData = await statusRes.json();
+      if (!statusRes.ok) {
+        throw new Error(pollData.detail || "Failed while polling Apify run status.");
+      }
+
+      if (pollData.status === "SUCCEEDED") {
+        renderResults(mergeOrderedResults(startData, pollData));
+        break;
+      }
+    }
   } catch (err) {
     showError(err.message);
   } finally {

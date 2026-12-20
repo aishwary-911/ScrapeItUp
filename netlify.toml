@@ -1,10 +1,11 @@
 [build]
   publish = "static"
+  functions = "netlify/functions"
 
-# Replace https://YOUR-RENDER-BACKEND.onrender.com with your deployed
-# FastAPI backend URL (Render / Railway / Fly.io), then push to GitHub.
+[functions]
+  node_bundler = "esbuild"
+
 [[redirects]]
   from = "/api/*"
-  to = "https://YOUR-RENDER-BACKEND.onrender.com/api/:splat"
+  to = "/.netlify/functions/:splat"
   status = 200
-  force = true
