@@ -12,6 +12,7 @@ const state = {
   activeModalRaw: null,
   toastTimer: null,
   isAnalyzing: false,
+  inputMetaByUrl: {},
 };
 
 const el = {
@@ -53,6 +54,7 @@ const el = {
   datasetLink: document.getElementById("dataset-link"),
   resultsTbody: document.getElementById("results-tbody"),
   downloadCsvBtn: document.getElementById("download-csv-btn"),
+  downloadXlsxBtn: document.getElementById("download-xlsx-btn"),
   downloadJsonBtn: document.getElementById("download-json-btn"),
   loadCacheBtn: document.getElementById("load-cache-btn"),
   cacheSection: document.getElementById("cache-section"),
@@ -154,8 +156,20 @@ async function handleAuthSubmit(event) {
       throw new Error(data.detail || "Sign in failed.");
     }
     el.authPassword.value = "";
+    state.health = {
+      ...(state.health || {}),
+      authenticated: true,
+      user: data.user,
+      cached_profiles_count:
+        typeof data.cached_profiles_count === "number" ? data.cached_profiles_count : 0,
+      server_token_configured: Boolean(data.server_token_configured),
+    };
     applyAuthGate(data.user);
-    await fetchHealth();
+    el.cacheCountPill.textContent = `Saved: ${state.health.cached_profiles_count}`;
+    el.tokenOptionalHint.textContent = state.health.server_token_configured
+      ? "(optional)"
+      : "(required for uncached profiles)";
+    updateStepper();
     showToast("Signed in");
   } catch (err) {
     el.authError.textContent = err.message;
@@ -285,7 +299,11 @@ function createTextCell(text, className = "") {
 
 async function fetchHealth() {
   try {
-    const res = await fetch("/api/health");
+    const res = await fetch("/api/health", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (!res.ok) return;
     const data = await res.json();
     state.health = data;
     applyAuthGate(data.authenticated ? data.user : null);
@@ -395,27 +413,48 @@ function renderResults(result) {
 
   el.resultsTbody.replaceChildren();
   result.profiles.forEach((profile, idx) => {
-    const flat = result.flattened_profiles[idx] || {};
+    const serverFlat = result.flattened_profiles[idx] || {};
+    const normUrl = String(profile.normalized_url || "").toLowerCase();
+    const meta = state.inputMetaByUrl[normUrl] || {};
+    const currentCompany = serverFlat["Current Company"] || "";
+    const uploadedCompany = meta.company || "";
+    const email = meta.email || serverFlat["Email"] || "";
+    const companyCol = uploadedCompany || serverFlat["Company"] || currentCompany;
+    let scrapStatus = serverFlat["Scrap Status"] || "Scrapped successfully";
+    if (uploadedCompany && currentCompany) {
+      const nUp = uploadedCompany.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const nCur = currentCompany.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      scrapStatus =
+        nUp === nCur || nUp.includes(nCur) || nCur.includes(nUp)
+          ? "Uploaded company matches with scrapped company"
+          : "Uploaded company does not match scrapped company";
+    }
+
+    const rowObj = {
+      ...serverFlat,
+      "S.no": String(idx + 1),
+      Email: email,
+      Company: companyCol,
+      "Scrap Status": scrapStatus,
+    };
+
     const tr = document.createElement("tr");
-    const roleCompany = [flat.job_title, flat.company_name].filter(Boolean).join(" @ ");
-    const followersText = flat.followers
-      ? Number(flat.followers).toLocaleString("en-US")
-      : "—";
     const safeProfileUrl = sanitizeHttpUrl(
-      flat.profile_url,
+      rowObj["Linkedin URL"],
       sanitizeHttpUrl(profile.normalized_url, "#")
     );
 
     const nameTd = document.createElement("td");
     const nameStrong = document.createElement("strong");
-    nameStrong.textContent = flat.full_name || profile.slug || "Unknown";
-    nameTd.append(nameStrong, document.createElement("br"), createExternalLink(safeProfileUrl, "LinkedIn profile"));
+    nameStrong.textContent = rowObj["Full Name"] || profile.slug || "Unknown";
+    nameTd.append(nameStrong, document.createElement("br"), createExternalLink(safeProfileUrl, "LinkedIn URL"));
 
-    const sourceTd = document.createElement("td");
+    const statusTd = document.createElement("td");
     const badge = document.createElement("span");
-    badge.className = profile.source === "cache" ? "badge badge-cache" : "badge badge-apify";
-    badge.textContent = profile.source === "cache" ? "Cached" : "Apify";
-    sourceTd.appendChild(badge);
+    const matched = /matches|success/i.test(rowObj["Scrap Status"]);
+    badge.className = matched ? "badge badge-cache" : "badge badge-apify";
+    badge.textContent = rowObj["Scrap Status"];
+    statusTd.appendChild(badge);
 
     const actionTd = document.createElement("td");
     const inspectBtn = document.createElement("button");
@@ -423,17 +462,23 @@ function renderResults(result) {
     inspectBtn.className = "btn btn-ghost btn-sm inspect-btn";
     inspectBtn.textContent = "View all";
     inspectBtn.addEventListener("click", () => {
-      openDetailModal(flat.full_name || profile.normalized_url, flat, profile.data);
+      openDetailModal(rowObj["Full Name"] || profile.normalized_url, rowObj, profile.data);
     });
     actionTd.appendChild(inspectBtn);
 
     tr.append(
+      createTextCell(rowObj["S.no"], "num"),
       nameTd,
-      createTextCell(flat.headline || "—"),
-      createTextCell(roleCompany || "—"),
-      createTextCell(flat.location || flat.country || "—"),
-      createTextCell(followersText, "num"),
-      sourceTd,
+      createTextCell(rowObj["Email"] || "—"),
+      createTextCell(rowObj["Designation"] || "—"),
+      createTextCell(rowObj["Current Company"] || "—"),
+      createTextCell(rowObj["Employees"] || "—", "tabular"),
+      createTextCell(rowObj["Experience"] || "---"),
+      createTextCell(rowObj["Employment Type"] || "—"),
+      createTextCell(rowObj["Industry"] || "—"),
+      createTextCell(rowObj["Location"] || "—"),
+      statusTd,
+      createTextCell(rowObj["Scrapped At"] || "—", "tabular"),
       actionTd
     );
     el.resultsTbody.appendChild(tr);
@@ -594,31 +639,64 @@ async function handleAnalyze(event) {
   }
 }
 
-async function handleDownloadCsv() {
+async function handleDownloadExport(format = "csv") {
   if (!state.lastResult || !state.lastResult.profiles.length) return;
   const res = await fetch("/api/export-csv", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ profiles: state.lastResult.profiles }),
+    body: JSON.stringify({
+      format,
+      profiles: state.lastResult.profiles,
+      input_metadata: state.inputMetaByUrl,
+    }),
   });
   if (res.status === 401) {
     applyAuthGate(null);
     return;
   }
   if (!res.ok) {
-    showError("Failed to generate CSV file.");
+    showError(`Failed to generate ${format.toUpperCase()} file.`);
     return;
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "linkedin_profiles.csv";
+  a.download = format === "xlsx" ? "linkedin_profiles.xlsx" : "linkedin_profiles.csv";
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-  showToast("CSV downloaded");
+  showToast(format === "xlsx" ? "Excel (.xlsx) downloaded" : "CSV downloaded");
+}
+
+function parseCsvLine(line) {
+  const out = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function normalizeUrlClient(rawUrl) {
+  const m = String(rawUrl || "").match(/linkedin\.com\/in\/([^/?#,\s"';<>]+)/i);
+  return m ? `https://www.linkedin.com/in/${m[1].toLowerCase()}` : "";
 }
 
 function handleDownloadJson() {
@@ -678,9 +756,10 @@ async function loadCacheTable() {
 
     tr.append(
       urlTd,
-      createTextCell(flat.full_name || "—"),
-      createTextCell(flat.headline || "—"),
-      createTextCell(item.fetched_at.slice(0, 19).replace("T", " "), "tabular"),
+      createTextCell(flat["Full Name"] || "—"),
+      createTextCell(flat["Designation"] || "—"),
+      createTextCell(flat["Current Company"] || "—"),
+      createTextCell(flat["Scrapped At"] || "—", "tabular"),
       actionTd
     );
     el.cacheTbody.appendChild(tr);
@@ -787,20 +866,61 @@ el.urlFileInput.addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
   const text = await file.text();
-  const matches = text.match(/https?:\/\/(?:[\w-]+\.)?linkedin\.com\/in\/[^\s,"';<>]+/gi) || [];
-  if (matches.length === 0) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const extractedUrls = [];
+  const metaMap = {};
+
+  if (file.name.toLowerCase().endsWith(".csv") && lines.length >= 2) {
+    const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().trim());
+    const idxOf = (...names) => headers.findIndex((h) => names.includes(h));
+    const urlIdx = idxOf("linkedin url", "linkedin_url", "profile url", "url", "linkedin");
+    const emailIdx = idxOf("email", "work email", "email address");
+    const firstIdx = idxOf("first name", "firstname", "first_name");
+    const lastIdx = idxOf("last name", "lastname", "last_name");
+    const compIdx = idxOf("company", "company name", "current company");
+
+    if (urlIdx !== -1) {
+      for (let r = 1; r < lines.length; r += 1) {
+        const cols = parseCsvLine(lines[r]);
+        const norm = normalizeUrlClient(cols[urlIdx]);
+        if (!norm) continue;
+        extractedUrls.push(norm);
+        metaMap[norm] = {
+          email: emailIdx >= 0 ? cols[emailIdx] || "" : "",
+          firstName: firstIdx >= 0 ? cols[firstIdx] || "" : "",
+          lastName: lastIdx >= 0 ? cols[lastIdx] || "" : "",
+          company: compIdx >= 0 ? cols[compIdx] || "" : "",
+        };
+      }
+    }
+  }
+
+  if (extractedUrls.length === 0) {
+    const matches = text.match(/https?:\/\/(?:[\w-]+\.)?linkedin\.com\/in\/[^\s,"';<>]+/gi) || [];
+    for (const m of matches) {
+      const norm = normalizeUrlClient(m);
+      if (norm) extractedUrls.push(norm);
+    }
+  }
+
+  const uniqueUrls = Array.from(new Set(extractedUrls));
+  if (uniqueUrls.length === 0) {
     showError("No LinkedIn profile URLs found in the uploaded file.", el.urlsInput);
     return;
   }
   clearError();
-  el.urlsInput.value = Array.from(new Set(matches)).join("\n");
+  state.inputMetaByUrl = metaMap;
+  el.urlsInput.value = uniqueUrls.join("\n");
   updateUrlCountHint();
-  showToast(`Imported ${Array.from(new Set(matches)).length} URL(s)`);
+  showToast(`Imported ${uniqueUrls.length} URL(s)`);
 });
 
 el.urlsInput.addEventListener("input", updateUrlCountHint);
 el.analyzeForm.addEventListener("submit", handleAnalyze);
-el.downloadCsvBtn.addEventListener("click", handleDownloadCsv);
+el.downloadCsvBtn.addEventListener("click", () => handleDownloadExport("csv"));
+if (el.downloadXlsxBtn) {
+  el.downloadXlsxBtn.addEventListener("click", () => handleDownloadExport("xlsx"));
+}
 el.downloadJsonBtn.addEventListener("click", handleDownloadJson);
 el.loadCacheBtn.addEventListener("click", loadCacheTable);
 el.closeCacheBtn.addEventListener("click", () => el.cacheSection.classList.add("hidden"));
@@ -819,6 +939,25 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function initPosterLight() {
+  const poster = document.getElementById("auth-poster");
+  if (!poster || reducedMotion || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+    return;
+  }
+  let rafId = null;
+  poster.addEventListener("pointermove", (e) => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      const rect = poster.getBoundingClientRect();
+      const xPct = ((e.clientX - rect.left) / rect.width) * 100;
+      const yPct = ((e.clientY - rect.top) / rect.height) * 100;
+      poster.style.setProperty("--mx", `${xPct.toFixed(1)}%`);
+      poster.style.setProperty("--my", `${yPct.toFixed(1)}%`);
+    });
+  });
+}
+
+initPosterLight();
 initHoldToClear();
 loadSavedToken();
 fetchHealth();

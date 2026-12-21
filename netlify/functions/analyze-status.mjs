@@ -44,8 +44,11 @@ export async function handler(event) {
       apifyToken: body.apify_token || "",
     });
 
-    result.flattened_scraped_profiles = result.scraped_profiles.map((p) =>
-      flattenProfile(p.data, p.normalized_url)
+    result.flattened_scraped_profiles = result.scraped_profiles.map((p, i) =>
+      flattenProfile(p.data, p.normalized_url, {
+        sNo: i + 1,
+        fetchedAt: p.fetched_at,
+      })
     );
     return jsonResponse(200, result, event, settings);
   } catch (err) {

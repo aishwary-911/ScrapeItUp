@@ -47,8 +47,11 @@ export async function handler(event) {
       bypassCache: Boolean(body.bypass_cache),
     });
 
-    result.flattened_cached_profiles = result.cached_profiles.map((p) =>
-      flattenProfile(p.data, p.normalized_url)
+    result.flattened_cached_profiles = result.cached_profiles.map((p, i) =>
+      flattenProfile(p.data, p.normalized_url, {
+        sNo: i + 1,
+        fetchedAt: p.fetched_at,
+      })
     );
     return jsonResponse(200, result, event, settings);
   } catch (err) {

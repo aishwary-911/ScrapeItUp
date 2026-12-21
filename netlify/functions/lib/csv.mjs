@@ -1,84 +1,70 @@
 /**
- * Flatten LinkedIn profile JSON objects and export them cleanly to CSV.
+ * Exact 19-column structured spreadsheet formatter for ScrapeItUp CSV & Excel exports.
+ * Columns A..S match the required report layout identically every time.
  */
 
-export const PRIORITY_COLUMNS = [
-  "input_url",
-  "profile_url",
-  "username",
-  "first_name",
-  "last_name",
-  "full_name",
-  "headline",
-  "job_title",
-  "company_name",
-  "company_linkedin_url",
-  "industry",
-  "location",
-  "country",
-  "followers",
-  "connections",
-  "verified",
-  "email",
-  "about",
-  "current_company_details",
-  "positions_summary",
-  "education_summary",
-  "skills",
-  "certifications_summary",
-  "languages",
-  "honors_summary",
+export const REPORT_HEADERS = [
+  "S.no",
+  "Email",
+  "First Name",
+  "Last Name",
+  "Company",
+  "Linkedin URL",
+  "Status",
+  "Data Collection status",
+  "Full Name",
+  "Designation",
+  "Current Company",
+  "Employees",
+  "Experience",
+  "Employment Type",
+  "Industry",
+  "Location",
+  "Scrap Status",
+  "Scrapped At",
+  "Headline",
 ];
 
-const MAPPED_SOURCE_KEYS = new Set([
-  "inputUrl",
-  "url",
-  "profileUrl",
-  "linkedinUrl",
-  "username",
-  "publicIdentifier",
-  "firstName",
-  "lastName",
-  "fullName",
-  "name",
-  "headline",
-  "occupation",
-  "jobTitle",
-  "title",
-  "companyName",
-  "company",
-  "currentCompany",
-  "companyLinkedinUrl",
-  "companyUrl",
-  "industry",
-  "location",
-  "geoLocationName",
-  "country",
-  "countryName",
-  "followerCount",
-  "followers",
-  "followersCount",
-  "connectionCount",
-  "connections",
-  "connectionsCount",
-  "verified",
-  "isVerified",
-  "verificationInfo",
-  "email",
-  "emails",
-  "about",
-  "summary",
-  "bio",
-  "positions",
-  "experience",
-  "experiences",
-  "education",
-  "educations",
-  "skills",
-  "certifications",
-  "languages",
-  "honors",
-  "honorsAndAwards",
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+const SHORT_MONTHS = new Map([
+  ["jan", "January"],
+  ["january", "January"],
+  ["feb", "February"],
+  ["february", "February"],
+  ["mar", "March"],
+  ["march", "March"],
+  ["apr", "April"],
+  ["april", "April"],
+  ["may", "May"],
+  ["jun", "June"],
+  ["june", "June"],
+  ["jul", "July"],
+  ["july", "July"],
+  ["aug", "August"],
+  ["august", "August"],
+  ["sep", "September"],
+  ["sept", "September"],
+  ["september", "September"],
+  ["oct", "October"],
+  ["october", "October"],
+  ["nov", "November"],
+  ["november", "November"],
+  ["dec", "December"],
+  ["december", "December"],
 ]);
 
 function firstPresent(obj, ...keys) {
@@ -92,106 +78,26 @@ function firstPresent(obj, ...keys) {
   return "";
 }
 
-function stringifyValue(val) {
+function asCleanText(val) {
   if (val === undefined || val === null) return "";
-  if (typeof val === "boolean") return val ? "true" : "false";
-  if (typeof val === "number") return String(val);
-  if (typeof val === "string") return val;
+  if (typeof val === "string") return val.trim();
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
   if (Array.isArray(val)) {
-    const allPrimitive = val.every((x) =>
-      ["string", "number", "boolean"].includes(typeof x)
-    );
-    return allPrimitive ? val.map(String).join("; ") : JSON.stringify(val);
+    const first = val.find((x) => x !== undefined && x !== null && x !== "");
+    return first ? asCleanText(first) : "";
   }
-  if (typeof val === "object") return JSON.stringify(val);
-  return String(val);
+  if (typeof val === "object") {
+    return asCleanText(
+      firstPresent(val, "email", "address", "name", "value", "text", "companyName", "title")
+    );
+  }
+  return String(val).trim();
 }
 
-function formatPositions(positions) {
-  if (!positions) return "";
-  if (!Array.isArray(positions)) return stringifyValue(positions);
-
-  return positions
-    .map((pos) => {
-      if (!pos || typeof pos !== "object") return String(pos ?? "");
-      const title = firstPresent(pos, "title", "jobTitle", "position");
-      const company = firstPresent(pos, "companyName", "company", "organization");
-      const start = firstPresent(pos, "startDate", "start", "from");
-      const end =
-        firstPresent(pos, "endDate", "end", "to") || (pos.current ? "Present" : "");
-      const dateRange = [start, end].filter(Boolean).join(" - ");
-      let header = [title, company].filter(Boolean).map(String).join(" @ ");
-      if (dateRange) {
-        header = header ? `${header} (${dateRange})` : dateRange;
-      }
-      const desc = firstPresent(pos, "description", "summary");
-      if (desc) {
-        header = header ? `${header}: ${String(desc).trim()}` : String(desc).trim();
-      }
-      return header;
-    })
-    .filter(Boolean)
-    .join(" | ");
-}
-
-function formatEducations(educations) {
-  if (!educations) return "";
-  if (!Array.isArray(educations)) return stringifyValue(educations);
-
-  return educations
-    .map((edu) => {
-      if (!edu || typeof edu !== "object") return String(edu ?? "");
-      const school = firstPresent(edu, "schoolName", "school", "institution");
-      const degree = firstPresent(edu, "degree", "degreeName");
-      const field = firstPresent(edu, "fieldOfStudy", "field");
-      const start = firstPresent(edu, "startDate", "startYear", "start");
-      const end = firstPresent(edu, "endDate", "endYear", "end");
-      const details = [degree, field].filter(Boolean).map(String).join(", ");
-      let entry = school ? String(school) : "";
-      if (details) {
-        entry = entry ? `${entry} - ${details}` : details;
-      }
-      const years = [start, end].filter(Boolean).join("-");
-      if (years) {
-        entry = entry ? `${entry} (${years})` : years;
-      }
-      return entry;
-    })
-    .filter(Boolean)
-    .join(" | ");
-}
-
-function formatListItems(items, nameKeys) {
-  if (!items) return "";
-  if (!Array.isArray(items)) return stringifyValue(items);
-
-  return items
-    .map((entry) => {
-      if (typeof entry === "string") return entry;
-      if (entry && typeof entry === "object") {
-        const primary = firstPresent(entry, ...nameKeys);
-        if (primary) {
-          const extra = firstPresent(
-            entry,
-            "authority",
-            "issuer",
-            "proficiency",
-            "level",
-            "date"
-          );
-          return extra ? `${primary} (${extra})` : String(primary);
-        }
-        return JSON.stringify(entry);
-      }
-      return String(entry ?? "");
-    })
-    .filter(Boolean)
-    .join("; ");
-}
-
-function sanitizeCsvCell(value) {
+export function sanitizeCsvCell(value) {
   const str = String(value ?? "");
   if (!str) return "";
+  if (str === "---") return str;
   if (["=", "+", "@", "\t", "\r"].includes(str[0])) {
     return `'${str}`;
   }
@@ -209,116 +115,286 @@ function escapeCsvField(value) {
   return str;
 }
 
-export function flattenProfile(item, fallbackUrl = "") {
-  const src = item && typeof item === "object" ? item : {};
-  const positions = src.positions || src.experience || src.experiences;
-  const currentPos =
-    Array.isArray(positions) && positions.length > 0 && typeof positions[0] === "object"
-      ? positions[0]
-      : {};
-
-  const companyVal =
-    firstPresent(src, "companyName", "company") ||
-    firstPresent(currentPos, "companyName", "company");
-
-  let companyName = "";
-  let companyDetails = stringifyValue(src.currentCompany);
-  if (companyVal && typeof companyVal === "object") {
-    companyName = String(firstPresent(companyVal, "name", "companyName"));
-    companyDetails = JSON.stringify(companyVal);
-  } else if (companyVal) {
-    companyName = String(companyVal);
+function formatDatePart(raw) {
+  if (!raw && raw !== 0) return "";
+  if (typeof raw === "object") {
+    const y = raw.year ? String(raw.year).trim() : "";
+    const mNum = Number.parseInt(raw.month, 10);
+    if (Number.isFinite(mNum) && mNum >= 1 && mNum <= 12 && y) {
+      return `${MONTHS[mNum - 1]} ${y}`;
+    }
+    return y;
   }
 
-  const firstName = String(firstPresent(src, "firstName"));
-  const lastName = String(firstPresent(src, "lastName"));
-  const fullName = String(
-    firstPresent(src, "fullName", "name") || `${firstName} ${lastName}`.trim()
+  const str = String(raw).trim();
+  if (!str) return "";
+  if (/^present$|^current$/i.test(str)) return "Present";
+
+  // YYYY-MM or YYYY-M
+  const ym = /^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/.exec(str);
+  if (ym) {
+    const mIdx = Number.parseInt(ym[2], 10) - 1;
+    if (mIdx >= 0 && mIdx < 12) return `${MONTHS[mIdx]} ${ym[1]}`;
+    return ym[1];
+  }
+
+  // "Feb 2022" or "February 2022"
+  const my = /^([A-Za-z]+)\s+(\d{4})$/.exec(str);
+  if (my) {
+    const full = SHORT_MONTHS.get(my[1].toLowerCase());
+    if (full) return `${full} ${my[2]}`;
+  }
+
+  return str;
+}
+
+function formatExperience(currentPos, item) {
+  const startRaw = firstPresent(
+    currentPos,
+    "startDate",
+    "startedOn",
+    "start",
+    "from",
+    "timePeriodStart"
+  ) || firstPresent(currentPos?.timePeriod, "startDate");
+
+  const endRaw = firstPresent(
+    currentPos,
+    "endDate",
+    "endedOn",
+    "end",
+    "to",
+    "timePeriodEnd"
+  ) || firstPresent(currentPos?.timePeriod, "endDate");
+
+  const start = formatDatePart(startRaw);
+  const end =
+    formatDatePart(endRaw) ||
+    (currentPos?.current || currentPos?.isCurrent ? "Present" : "");
+
+  if (start && end) return `${start} - ${end}`;
+  if (start) return `${start} - Present`;
+
+  const direct = asCleanText(
+    firstPresent(currentPos, "duration", "dateRange", "dates") ||
+      firstPresent(item, "experienceText", "currentRoleDuration")
+  );
+  return direct || "---";
+}
+
+function formatEmployees(item, companyObj, currentPos) {
+  const rawRange =
+    firstPresent(companyObj, "employeeCountRange", "staffCountRange", "employees", "companySize", "size") ||
+    firstPresent(item, "companySize", "employeeCountRange", "employees", "companyEmployees") ||
+    firstPresent(currentPos, "companySize", "employees");
+
+  if (rawRange && typeof rawRange === "object") {
+    const start = rawRange.start ?? rawRange.min ?? "";
+    const end = rawRange.end ?? rawRange.max ?? "";
+    if (start !== "" && end !== "") return `${start} - ${end}`;
+    if (start !== "") return `${start} -`;
+    if (end !== "") return `1 - ${end}`;
+  }
+
+  const count =
+    firstPresent(companyObj, "staffCount", "employeeCount", "followersCount") ??
+    firstPresent(item, "companyEmployeeCount", "companyStaffCount");
+
+  const text = asCleanText(rawRange);
+  if (text) {
+    // Normalize ranges like "5001-10000" -> "5001 - 10000", "10001+" -> "10001 -"
+    const plusMatch = /^(\d[\d,]*)\s*\+$/.exec(text);
+    if (plusMatch) return `${plusMatch[1].replaceAll(",", "")} -`;
+    const dashMatch = /^(\d[\d,]*)\s*[-–]\s*(\d[\d,]*)$/.exec(text);
+    if (dashMatch) {
+      return `${dashMatch[1].replaceAll(",", "")} - ${dashMatch[2].replaceAll(",", "")}`;
+    }
+    return text;
+  }
+
+  if (count !== "" && Number.isFinite(Number(count))) {
+    const n = Number(count);
+    if (n > 10000) return "10001 -";
+    if (n >= 5001) return "5001 - 10000";
+    if (n >= 1001) return "1001 - 5000";
+    if (n >= 501) return "501 - 1000";
+    if (n >= 201) return "201 - 500";
+    if (n >= 51) return "51 - 200";
+    if (n >= 11) return "11 - 50";
+    if (n >= 1) return "1 - 10";
+  }
+
+  return "";
+}
+
+export function formatScrappedAt(rawTimestamp) {
+  const dt = rawTimestamp ? new Date(rawTimestamp) : new Date();
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())} ${pad(
+    dt.getUTCHours()
+  )}:${pad(dt.getUTCMinutes())}:${pad(dt.getUTCSeconds())}`;
+}
+
+function normalizeCompanyName(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/\b(inc|incorporated|llc|ltd|limited|corp|corporation|pvt|co|company)\b\.?/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function computeScrapStatus(uploadedCompany, currentCompany, hasData) {
+  if (!hasData) return "Failed to scrap";
+  if (!uploadedCompany) return "Scrapped successfully";
+  if (!currentCompany) return "Current company unavailable";
+
+  const up = normalizeCompanyName(uploadedCompany);
+  const cur = normalizeCompanyName(currentCompany);
+  if (!up || !cur) return "Scrapped successfully";
+  if (up === cur || up.includes(cur) || cur.includes(up)) {
+    return "Uploaded company matches with scrapped company";
+  }
+  return "Uploaded company does not match scrapped company";
+}
+
+function pickCurrentPosition(item) {
+  const list = item?.positions || item?.experience || item?.experiences;
+  if (!Array.isArray(list) || list.length === 0) return {};
+  const active = list.find((p) => p && typeof p === "object" && (p.current || p.isCurrent || /^present$/i.test(String(p.endDate || ""))));
+  return active || (typeof list[0] === "object" ? list[0] : {});
+}
+
+export function flattenProfile(
+  item,
+  fallbackUrl = "",
+  { sNo = 1, fetchedAt = "", meta = {} } = {}
+) {
+  const src = item && typeof item === "object" ? item : {};
+  const hasData = Object.keys(src).length > 0 && src.success !== false;
+
+  const currentPos = pickCurrentPosition(src);
+  const companyObj =
+    (src.currentCompany && typeof src.currentCompany === "object" ? src.currentCompany : null) ||
+    (src.company && typeof src.company === "object" ? src.company : null) ||
+    (src.companyDetails && typeof src.companyDetails === "object" ? src.companyDetails : null) ||
+    {};
+
+  const uploadedEmail = asCleanText(meta.email);
+  const uploadedFirst = asCleanText(meta.firstName);
+  const uploadedLast = asCleanText(meta.lastName);
+  const uploadedCompany = asCleanText(meta.company);
+
+  let firstName = asCleanText(firstPresent(src, "firstName", "first_name")) || uploadedFirst;
+  let lastName = asCleanText(firstPresent(src, "lastName", "last_name")) || uploadedLast;
+  let fullName = asCleanText(firstPresent(src, "fullName", "full_name", "name"));
+
+  if (!fullName && (firstName || lastName)) {
+    fullName = `${firstName} ${lastName}`.trim();
+  }
+  if (fullName && (!firstName || !lastName)) {
+    const tokens = fullName.split(/\s+/);
+    if (!firstName && tokens.length >= 1) firstName = tokens[0];
+    if (!lastName && tokens.length >= 2) lastName = tokens.slice(1).join(" ");
+  }
+
+  const email =
+    uploadedEmail ||
+    asCleanText(firstPresent(src, "email", "emails", "contactEmail", "workEmail"));
+
+  const currentCompany = asCleanText(
+    firstPresent(src, "companyName", "currentCompanyName", "company_name") ||
+      firstPresent(companyObj, "name", "companyName") ||
+      firstPresent(currentPos, "companyName", "company", "organization") ||
+      (typeof src.company === "string" ? src.company : "")
   );
 
-  const flat = {
-    input_url: String(firstPresent(src, "inputUrl", "url") || fallbackUrl),
-    profile_url: String(
-      firstPresent(src, "profileUrl", "linkedinUrl", "url") || fallbackUrl
-    ),
-    username: String(firstPresent(src, "username", "publicIdentifier")),
-    first_name: firstName,
-    last_name: lastName,
-    full_name: fullName,
-    headline: String(firstPresent(src, "headline", "occupation")),
-    job_title: String(
-      firstPresent(src, "jobTitle", "title") ||
-        firstPresent(currentPos, "title", "jobTitle")
-    ),
-    company_name: companyName,
-    company_linkedin_url: String(
-      firstPresent(src, "companyLinkedinUrl", "companyUrl") ||
-        firstPresent(currentPos, "companyUrl", "companyLinkedinUrl")
-    ),
-    industry: String(firstPresent(src, "industry")),
-    location: String(firstPresent(src, "location", "geoLocationName")),
-    country: String(firstPresent(src, "country", "countryName")),
-    followers: String(
-      firstPresent(src, "followerCount", "followers", "followersCount")
-    ),
-    connections: String(
-      firstPresent(src, "connectionCount", "connections", "connectionsCount")
-    ),
-    verified: stringifyValue(
-      firstPresent(src, "verified", "isVerified", "verificationInfo")
-    ),
-    email: stringifyValue(firstPresent(src, "email", "emails")),
-    about: String(firstPresent(src, "about", "summary", "bio")),
-    current_company_details: companyDetails,
-    positions_summary: formatPositions(positions),
-    education_summary: formatEducations(src.educations || src.education),
-    skills: formatListItems(src.skills, ["name", "skill", "title"]),
-    certifications_summary: formatListItems(src.certifications, [
-      "name",
-      "title",
-      "certificationName",
-    ]),
-    languages: formatListItems(src.languages, ["name", "language", "title"]),
-    honors_summary: formatListItems(src.honors || src.honorsAndAwards, [
-      "title",
-      "name",
-    ]),
+  const companyDisplay = uploadedCompany || currentCompany;
+
+  const linkedinUrl =
+    asCleanText(firstPresent(src, "profileUrl", "linkedinUrl", "url", "inputUrl")) ||
+    fallbackUrl;
+
+  const designation = asCleanText(
+    firstPresent(src, "jobTitle", "designation", "title") ||
+      firstPresent(currentPos, "title", "jobTitle", "position")
+  );
+
+  const employees = formatEmployees(src, companyObj, currentPos);
+  const experience = hasData ? formatExperience(currentPos, src) : "---";
+  const employmentType = asCleanText(
+    firstPresent(currentPos, "employmentType", "employment_type", "type") ||
+      firstPresent(src, "employmentType", "employment_type")
+  );
+
+  const industry = asCleanText(
+    firstPresent(src, "industry", "companyIndustry") ||
+      firstPresent(companyObj, "industry", "industries")
+  );
+
+  const location = asCleanText(
+    firstPresent(src, "location", "geoLocationName", "addressWithCountry") ||
+      [firstPresent(src, "city"), firstPresent(src, "country", "countryName")]
+        .filter(Boolean)
+        .join(", ")
+  );
+
+  const headline = asCleanText(firstPresent(src, "headline", "occupation"));
+  const scrappedAt = formatScrappedAt(fetchedAt || src.fetched_at || src.scrappedAt);
+  const scrapStatus = computeScrapStatus(uploadedCompany, currentCompany, hasData);
+
+  const row = {
+    "S.no": String(sNo),
+    Email: email,
+    "First Name": firstName,
+    "Last Name": lastName,
+    Company: companyDisplay,
+    "Linkedin URL": linkedinUrl,
+    Status: hasData ? "Scrapped" : "Failed",
+    "Data Collection status": hasData ? "Done" : "Failed",
+    "Full Name": fullName,
+    Designation: designation,
+    "Current Company": currentCompany,
+    Employees: employees,
+    Experience: experience,
+    "Employment Type": employmentType,
+    Industry: industry,
+    Location: location,
+    "Scrap Status": scrapStatus,
+    "Scrapped At": scrappedAt,
+    Headline: headline,
   };
 
-  for (const [key, val] of Object.entries(src)) {
-    if (MAPPED_SOURCE_KEYS.has(key) || Object.hasOwn(flat, key)) {
-      continue;
-    }
-    flat[key] = stringifyValue(val);
-  }
-
   const sanitized = {};
-  for (const [k, v] of Object.entries(flat)) {
-    sanitized[k] = sanitizeCsvCell(v);
+  for (const key of REPORT_HEADERS) {
+    sanitized[key] = sanitizeCsvCell(row[key] ?? "");
   }
   return sanitized;
 }
 
-export function profilesToCsvString(records) {
-  const flattenedRows = [];
-  const extraColumns = [];
-
-  for (const rec of records) {
+export function buildReportRows(records, metadataByUrl = {}) {
+  const safeMeta = metadataByUrl && typeof metadataByUrl === "object" ? metadataByUrl : {};
+  return records.map((rec, index) => {
     const rawItem = rec?.data ?? rec;
     const fallbackUrl = rec?.normalized_url || "";
-    const row = flattenProfile(rawItem, fallbackUrl);
-    flattenedRows.push(row);
-    for (const col of Object.keys(row)) {
-      if (!PRIORITY_COLUMNS.includes(col) && !extraColumns.includes(col)) {
-        extraColumns.push(col);
-      }
-    }
-  }
+    const meta =
+      safeMeta[fallbackUrl] ||
+      safeMeta[String(fallbackUrl).toLowerCase()] ||
+      rec?.meta ||
+      {};
+    return flattenProfile(rawItem, fallbackUrl, {
+      sNo: index + 1,
+      fetchedAt: rec?.fetched_at || "",
+      meta,
+    });
+  });
+}
 
-  const headers = [...PRIORITY_COLUMNS, ...extraColumns];
-  const lines = [headers.map(escapeCsvField).join(",")];
-  for (const row of flattenedRows) {
-    lines.push(headers.map((h) => escapeCsvField(row[h] ?? "")).join(","));
+export function profilesToCsvString(records, metadataByUrl = {}) {
+  const rows = buildReportRows(records, metadataByUrl);
+  const lines = [REPORT_HEADERS.map(escapeCsvField).join(",")];
+  for (const row of rows) {
+    lines.push(REPORT_HEADERS.map((h) => escapeCsvField(row[h] ?? "")).join(","));
   }
   return lines.join("\r\n");
 }

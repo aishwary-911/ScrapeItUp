@@ -17,9 +17,14 @@ import {
 } from "../netlify/functions/lib/auth.mjs";
 import { MemoryStore } from "../netlify/functions/lib/cache.mjs";
 import { getSettings } from "../netlify/functions/lib/config.mjs";
-import { flattenProfile, profilesToCsvString } from "../netlify/functions/lib/csv.mjs";
+import {
+  flattenProfile,
+  profilesToCsvString,
+  REPORT_HEADERS,
+} from "../netlify/functions/lib/csv.mjs";
 import { HttpError } from "../netlify/functions/lib/http.mjs";
 import { normalizeLinkedinUrl, normalizeUrlList } from "../netlify/functions/lib/url.mjs";
+import { profilesToXlsxBuffer } from "../netlify/functions/lib/xlsx.mjs";
 import { handler as verifyTokenHandler } from "../netlify/functions/verify-token.mjs";
 
 const SAMPLE_PROFILE = {
@@ -63,20 +68,103 @@ test("normalizeLinkedinUrl and normalizeUrlList enforce allowlist and bounds", (
   );
 });
 
-test("CSV export prevents formula injection and quotes commas cleanly", () => {
-  const flat = flattenProfile(SAMPLE_PROFILE);
-  assert.equal(flat.full_name, "Satya Nadella");
-  assert.equal(flat.customExtraField, "PreservedValue");
+test("exact 19-column CSV and formatted XLSX match required spreadsheet layout", () => {
+  const sampleItems = [
+    {
+      normalized_url: "https://www.linkedin.com/in/katiedolaraolsen",
+      fetched_at: "2023-12-01T20:11:01Z",
+      data: {
+        firstName: "Katie",
+        lastName: "Olsen",
+        fullName: "Katie Olsen",
+        companyName: "nfi",
+        profileUrl: "https://www.linkedin.com/in/katiedolaraolsen",
+        headline: "Product Manager at NFI",
+        industry: "Computer Software",
+        location: "Greater Chicago Area",
+        currentCompany: { name: "nfi", employeeCountRange: "10001+" },
+        positions: [
+          {
+            title: "Product Manager",
+            companyName: "nfi",
+            startDate: "2020-01",
+            current: true,
+          },
+        ],
+      },
+    },
+    {
+      normalized_url: "https://www.linkedin.com/in/wolfe-styke",
+      fetched_at: "2023-12-01T20:11:01Z",
+      data: {
+        firstName: "Wolfe",
+        lastName: "Styke",
+        fullName: "Wolfe Styke",
+        companyName: "stitch fix",
+        profileUrl: "https://www.linkedin.com/in/wolfe-styke",
+        headline: "Data Scientist at Stitch Fix",
+        industry: "Computer Software",
+        location: "Berkeley, California, United States",
+        currentCompany: { name: "stitch fix", employeeCountRange: "5001-10000" },
+        positions: [
+          {
+            title: "Data Scientist",
+            companyName: "stitch fix",
+            startDate: "2022-02",
+            current: true,
+            employmentType: "Full-time",
+          },
+        ],
+      },
+    },
+  ];
 
-  const dangerous = flattenProfile({ firstName: "=cmd|'/C calc'!A0", followerCount: -42 });
-  assert.equal(dangerous.first_name, "'=cmd|'/C calc'!A0");
-  assert.equal(dangerous.followers, "-42");
+  const meta = {
+    "https://www.linkedin.com/in/katiedolaraolsen": {
+      email: "katie.olsen@nfiindustries.com",
+      company: "NFI",
+    },
+    "https://www.linkedin.com/in/wolfe-styke": {
+      email: "wolfe.styke@stitchfix.com",
+      company: "Stitch Fix",
+    },
+  };
 
-  const csv = profilesToCsvString([
-    { normalized_url: "https://www.linkedin.com/in/satyanadella", data: SAMPLE_PROFILE },
-  ]);
-  assert.ok(csv.includes("Satya Nadella"));
-  assert.ok(csv.includes('"Empowering every person, and every organization."'));
+  const flat1 = flattenProfile(sampleItems[0].data, sampleItems[0].normalized_url, {
+    sNo: 1,
+    fetchedAt: sampleItems[0].fetched_at,
+    meta: meta["https://www.linkedin.com/in/katiedolaraolsen"],
+  });
+  assert.deepEqual(Object.keys(flat1), REPORT_HEADERS);
+  assert.equal(flat1["S.no"], "1");
+  assert.equal(flat1["Email"], "katie.olsen@nfiindustries.com");
+  assert.equal(flat1["Company"], "NFI");
+  assert.equal(flat1["Status"], "Scrapped");
+  assert.equal(flat1["Data Collection status"], "Done");
+  assert.equal(flat1["Designation"], "Product Manager");
+  assert.equal(flat1["Employees"], "10001 -");
+  assert.equal(flat1["Experience"], "January 2020 - Present");
+  assert.equal(flat1["Scrap Status"], "Uploaded company matches with scrapped company");
+  assert.equal(flat1["Scrapped At"], "2023-12-01 20:11:01");
+
+  const dangerous = flattenProfile({ firstName: "=cmd|'/C calc'!A0" }, "", { sNo: 2 });
+  assert.equal(dangerous["First Name"], "'=cmd|'/C calc'!A0");
+
+  const csv = profilesToCsvString(sampleItems, meta);
+  const lines = csv.split("\r\n");
+  assert.equal(lines[0], REPORT_HEADERS.join(","));
+  assert.equal(lines.length, 3);
+  assert.ok(lines[2].includes("5001 - 10000"));
+  assert.ok(lines[2].includes("February 2022 - Present"));
+  assert.ok(lines[2].includes("Full-time"));
+  assert.ok(lines[2].includes('"Berkeley, California, United States"'));
+
+  const xlsxBuf = profilesToXlsxBuffer(sampleItems, meta);
+  assert.equal(xlsxBuf[0], 0x50); // P
+  assert.equal(xlsxBuf[1], 0x4b); // K
+  assert.equal(xlsxBuf[2], 0x03);
+  assert.equal(xlsxBuf[3], 0x04);
+  assert.ok(xlsxBuf.length > 1000);
 });
 
 test("scrypt password hashing and HS256 token verification reject weak/forged inputs", async () => {
@@ -100,6 +188,31 @@ test("scrypt password hashing and HS256 token verification reject weak/forged in
     JSON.stringify({ sub: "admin", role: "admin", exp: 9999999999 })
   ).toString("base64url");
   assert.equal(verifySessionToken(`${fakeHeader}.${fakePayload}.`, settings), null);
+
+  // Inside Netlify/AWS Lambda runtime without AUTH_SIGNING_SECRET, fail closed (no per-function random secret drift)
+  const prevSecret = process.env.AUTH_SIGNING_SECRET;
+  const prevLambda = process.env.AWS_LAMBDA_FUNCTION_NAME;
+  const prevNetlify = process.env.NETLIFY;
+  const prevNodeEnv = process.env.NODE_ENV;
+  delete process.env.AUTH_SIGNING_SECRET;
+  delete process.env.NETLIFY;
+  delete process.env.NODE_ENV;
+  process.env.AWS_LAMBDA_FUNCTION_NAME = "auth";
+  try {
+    const lambdaSettings = getSettings();
+    assert.equal(lambdaSettings.isProd, true);
+    assert.equal(lambdaSettings.authSigningSecret, "");
+    assert.throws(
+      () => signSessionToken({ id: "u1", email: "a@b.com", role: "user" }, lambdaSettings),
+      (err) => err instanceof HttpError && err.statusCode === 503
+    );
+  } finally {
+    if (prevSecret !== undefined) process.env.AUTH_SIGNING_SECRET = prevSecret;
+    if (prevLambda === undefined) delete process.env.AWS_LAMBDA_FUNCTION_NAME;
+    else process.env.AWS_LAMBDA_FUNCTION_NAME = prevLambda;
+    if (prevNetlify !== undefined) process.env.NETLIFY = prevNetlify;
+    if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
+  }
 });
 
 test("unauthenticated requests are rejected with 401, public register with 403, and CSRF with 403", async () => {
@@ -273,6 +386,25 @@ test("admin-provisioned users, login, per-user cache isolation (IDOR), and rate 
   });
   assert.equal(csvRes.statusCode, 200);
   assert.ok(csvRes.body.startsWith("\uFEFF"));
+  assert.ok(csvRes.body.includes(REPORT_HEADERS.join(",")));
+
+  const xlsxRes = await exportCsvHandler({
+    httpMethod: "POST",
+    headers: { cookie: cookieA, "x-nf-client-connection-ip": "10.0.0.1" },
+    body: JSON.stringify({
+      format: "xlsx",
+      profiles: [{ normalized_url: "https://www.linkedin.com/in/satyanadella", data: SAMPLE_PROFILE }],
+    }),
+  });
+  assert.equal(xlsxRes.statusCode, 200);
+  assert.equal(xlsxRes.isBase64Encoded, true);
+  assert.equal(
+    xlsxRes.headers["Content-Type"],
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  );
+  const decodedXlsx = Buffer.from(xlsxRes.body, "base64");
+  assert.equal(decodedXlsx[0], 0x50);
+  assert.equal(decodedXlsx[1], 0x4b);
 
   let polls = 0;
   class MockApifyClient {

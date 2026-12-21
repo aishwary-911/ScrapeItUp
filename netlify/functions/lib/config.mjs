@@ -16,7 +16,11 @@ export function getSettings() {
   const isProd =
     process.env.NETLIFY === "true" ||
     process.env.CONTEXT === "production" ||
-    process.env.NODE_ENV === "production";
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME) ||
+    Boolean(process.env.LAMBDA_TASK_ROOT) ||
+    Boolean(process.env.DEPLOY_ID) ||
+    Boolean(process.env.SITE_ID);
 
   const configuredSecret = (process.env.AUTH_SIGNING_SECRET || "").trim();
   const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")

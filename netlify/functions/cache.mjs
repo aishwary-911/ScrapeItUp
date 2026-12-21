@@ -1,16 +1,18 @@
 import { requireAdmin, requireAuth } from "./lib/auth.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
-import { flattenProfile, profilesToCsvString } from "./lib/csv.mjs";
+import { buildReportRows, profilesToCsvString } from "./lib/csv.mjs";
 import {
   assertSameOriginOrAllowed,
   csvResponse,
   errorResponse,
   handlePreflight,
   jsonResponse,
+  xlsxResponse,
 } from "./lib/http.mjs";
 import { enforceRateLimit } from "./lib/rateLimit.mjs";
 import { normalizeLinkedinUrl } from "./lib/url.mjs";
+import { profilesToXlsxBuffer } from "./lib/xlsx.mjs";
 
 export async function handler(event) {
   const settings = getSettings();
@@ -54,9 +56,19 @@ export async function handler(event) {
         );
       }
 
-      const flattened = items.map((item) =>
-        flattenProfile(item.data, item.normalized_url)
-      );
+      if (params.format === "xlsx") {
+        if (items.length === 0) {
+          return jsonResponse(404, { detail: "No cached profiles to export." }, event, settings);
+        }
+        return xlsxResponse(
+          profilesToXlsxBuffer(items),
+          "linkedin_cached_profiles.xlsx",
+          event,
+          settings
+        );
+      }
+
+      const flattened = buildReportRows(items);
       return jsonResponse(
         200,
         {

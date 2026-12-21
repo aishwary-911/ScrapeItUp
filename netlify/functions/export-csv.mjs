@@ -10,8 +10,10 @@ import {
   HttpError,
   jsonResponse,
   parseJsonBody,
+  xlsxResponse,
 } from "./lib/http.mjs";
 import { enforceRateLimit } from "./lib/rateLimit.mjs";
+import { profilesToXlsxBuffer } from "./lib/xlsx.mjs";
 
 export async function handler(event) {
   const settings = getSettings();
@@ -35,7 +37,7 @@ export async function handler(event) {
       windowSec: settings.rateLimitWindowSec,
     });
 
-    const body = parseJsonBody(event, 1_000_000);
+    const body = parseJsonBody(event, 1_500_000);
     if (!Array.isArray(body.profiles) || body.profiles.length === 0) {
       throw new HttpError(400, "profiles array is required.");
     }
@@ -46,7 +48,18 @@ export async function handler(event) {
       );
     }
 
-    const csvText = profilesToCsvString(body.profiles);
+    const format = String(body.format || event.queryStringParameters?.format || "csv").toLowerCase();
+    const metadataByUrl =
+      body.input_metadata && typeof body.input_metadata === "object"
+        ? body.input_metadata
+        : {};
+
+    if (format === "xlsx") {
+      const buffer = profilesToXlsxBuffer(body.profiles, metadataByUrl);
+      return xlsxResponse(buffer, "linkedin_profiles.xlsx", event, settings);
+    }
+
+    const csvText = profilesToCsvString(body.profiles, metadataByUrl);
     return csvResponse(csvText, "linkedin_profiles.csv", event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);

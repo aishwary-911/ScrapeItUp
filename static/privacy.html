@@ -6,14 +6,26 @@
   <title>Privacy Policy — ScrapeItUp</title>
   <meta name="description" content="How ScrapeItUp handles BYOK Apify tokens, Supabase cached profile data, and deletion requests." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;1,9..144,600&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="backdrop-field" aria-hidden="true"></div>
+  <div class="paper-grid" aria-hidden="true"></div>
+  <div class="paper-grain" aria-hidden="true"></div>
   <header class="site-header">
     <div class="container header-inner">
-      <a href="/" class="brand-link">
-        <span class="brand-name">Scrape<span>ItUp</span></span>
+      <a href="/" class="brand-link" aria-label="ScrapeItUp home">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#141412" />
+          <path d="M16 21h32M16 32h22M16 43h14" stroke="#F5F2EB" stroke-width="4.5" stroke-linecap="round" />
+          <circle cx="44" cy="42" r="7" fill="#D9411E" />
+        </svg>
+        <span class="brand-name">Scrape<em>ItUp</em></span>
       </a>
       <nav class="header-nav" aria-label="Primary">
         <a href="/" class="nav-link">Workbench</a>
@@ -33,22 +45,22 @@
           ScrapeItUp operates on a Bring Your Own Key (BYOK) model. When you paste your Apify API token into the workbench, it is transmitted over HTTPS solely to run or poll your requested Apify Actor job and is <strong>never written to server databases or logs</strong>.
         </p>
         <p>
-          If you check "Remember token in this browser only", the token is saved locally in your own browser's <code>localStorage</code> and can be erased anytime by clicking <strong>Forget</strong>.
+          If you check "Keep token for this tab session only", the token is held in your browser tab's <code>sessionStorage</code> (cleared automatically when the tab closes or when you click <strong>Sign out</strong> or <strong>Forget</strong>).
         </p>
 
         <h2>2. Accounts &amp; Cached Profile Data</h2>
         <p>
-          Account passwords are hashed using <code>scrypt</code> with unique random salts, and sessions use <code>HttpOnly</code>, <code>SameSite=Lax</code> cookies. Extracted public LinkedIn profile JSON is cached in Supabase with Row Level Security enabled and scoped per user account so only you can view or delete your saved history.
+          Access is invite-only. Account passwords are hashed using <code>scrypt</code> with unique random salts, and sessions use <code>HttpOnly</code>, <code>SameSite=Lax</code> cookies. Extracted public LinkedIn profile JSON is cached in Supabase with Row Level Security enabled and scoped per user account so only you can view or delete your saved history.
         </p>
 
         <h2>3. Cookies &amp; Trackers</h2>
         <p>
-          ScrapeItUp sets zero advertising, analytics, or third-party tracking cookies. Only functional browser <code>localStorage</code> is used if you acknowledge the storage notice or opt into remembering your token.
+          ScrapeItUp sets zero advertising, analytics, or third-party tracking cookies. Only the functional <code>HttpOnly</code> session cookie and optional <code>sessionStorage</code> token retention are used.
         </p>
 
         <h2>4. Data Deletion</h2>
         <p>
-          You can delete any individual cached profile or clear the entire cache directly from the <strong>Browse cache</strong> section on the homepage. For site-operator deletion requests, contact your instance administrator.
+          You can delete any individual cached profile or clear your saved profiles directly from the <strong>Saved history</strong> panel inside the workbench. For account removal requests, contact your instance administrator.
         </p>
       </article>
     </div>

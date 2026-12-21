@@ -137,6 +137,24 @@ export function csvResponse(csvText, filename = "linkedin_profiles.csv", event =
   };
 }
 
+export function xlsxResponse(buffer, filename = "linkedin_profiles.xlsx", event = null, settings = null) {
+  const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, "_");
+  return {
+    statusCode: 200,
+    isBase64Encoded: true,
+    headers: {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="${safeName}"`,
+      "Cache-Control": "no-store",
+      "Pragma": "no-cache",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex",
+      ...(event && settings ? buildCorsHeaders(event, settings) : {}),
+    },
+    body: buffer.toString("base64"),
+  };
+}
+
 function assertNoForbiddenKeysAndDepth(value, depth = 0) {
   if (depth > 16) {
     throw new HttpError(400, "JSON nesting depth limit exceeded.");

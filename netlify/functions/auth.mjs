@@ -137,9 +137,15 @@ export async function handler(event) {
         role: user.role === "admin" ? "admin" : "user",
       };
       const token = signSessionToken(safeUser, settings);
+      const cachedCount = await store.countUserProfiles(safeUser.id);
       return jsonResponse(
         200,
-        { authenticated: true, user: safeUser },
+        {
+          authenticated: true,
+          user: safeUser,
+          cached_profiles_count: cachedCount,
+          server_token_configured: Boolean(settings.apifyApiToken),
+        },
         event,
         settings,
         { "Set-Cookie": buildSessionCookieHeader(token, event, settings) }
