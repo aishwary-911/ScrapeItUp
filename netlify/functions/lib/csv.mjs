@@ -23,6 +23,7 @@ export const REPORT_HEADERS = [
   "Scrap Status",
   "Scrapped At",
   "Headline",
+  "Experience Location",
 ];
 
 const MONTHS = [
@@ -258,6 +259,67 @@ function computeScrapStatus(uploadedCompany, currentCompany, hasData) {
   return "Uploaded company does not match scrapped company";
 }
 
+function extractGeoUrnId(item, currentPos) {
+  const candidates = [
+    item?.geoUrn,
+    item?.locationUrn,
+    item?.geoLocationUrn,
+    item?.geoUrnId,
+    item?.geoId,
+    item?.locationId,
+    item?.geo?.urn,
+    item?.geo?.geoUrn,
+    item?.geo?.id,
+    item?.geoLocation?.urn,
+    item?.geoLocation?.geoUrn,
+    item?.locationObj?.geoUrn,
+    currentPos?.geoUrn,
+    currentPos?.locationUrn,
+    currentPos?.geoLocationUrn,
+    currentPos?.geoId,
+    currentPos?.geo?.urn,
+    currentPos?.geoLocation?.urn,
+    currentPos?.locationObj?.geoUrn,
+  ];
+
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === "") continue;
+    const str = String(raw).trim();
+    if (!str) continue;
+
+    // Handle urn:li:geo:103644278 or urn:li:fs_geo:103644278
+    if (/^urn:li:/i.test(str)) {
+      const tail = str.split(":").pop()?.trim();
+      if (tail) return tail;
+    }
+
+    // Handle full search URL if Apify already returned one
+    const urlMatch = /geoUrn=([^&]+)/i.exec(str);
+    if (urlMatch) {
+      try {
+        const decoded = decodeURIComponent(urlMatch[1]).replace(/[\[\]"']/g, "").trim();
+        if (decoded) return decoded;
+      } catch {
+        // continue
+      }
+    }
+
+    // Plain numeric or identifier string (strip surrounding brackets/quotes if any)
+    const cleaned = str.replace(/[\[\]"']/g, "").trim();
+    if (cleaned && !/\s/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+
+  return "";
+}
+
+function formatExperienceLocation(item, currentPos) {
+  const urnId = extractGeoUrnId(item, currentPos);
+  if (!urnId) return "";
+  return `https://www.linkedin.com/search/results/people/?geoUrn=["${urnId}"]`;
+}
+
 function pickCurrentPosition(item) {
   const list = item?.positions || item?.experience || item?.experiences;
   if (!Array.isArray(list) || list.length === 0) return {};
@@ -342,6 +404,7 @@ export function flattenProfile(
   const headline = asCleanText(firstPresent(src, "headline", "occupation"));
   const scrappedAt = formatScrappedAt(fetchedAt || src.fetched_at || src.scrappedAt);
   const scrapStatus = computeScrapStatus(uploadedCompany, currentCompany, hasData);
+  const experienceLocation = hasData ? formatExperienceLocation(src, currentPos) : "";
 
   const row = {
     "S.no": String(sNo),
@@ -363,6 +426,7 @@ export function flattenProfile(
     "Scrap Status": scrapStatus,
     "Scrapped At": scrappedAt,
     Headline: headline,
+    "Experience Location": experienceLocation,
   };
 
   const sanitized = {};

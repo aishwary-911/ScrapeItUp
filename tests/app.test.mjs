@@ -82,6 +82,7 @@ test("exact 19-column CSV and formatted XLSX match required spreadsheet layout",
         headline: "Product Manager at NFI",
         industry: "Computer Software",
         location: "Greater Chicago Area",
+        geoUrn: "urn:li:geo:103644278",
         currentCompany: { name: "nfi", employeeCountRange: "10001+" },
         positions: [
           {
@@ -113,6 +114,7 @@ test("exact 19-column CSV and formatted XLSX match required spreadsheet layout",
             startDate: "2022-02",
             current: true,
             employmentType: "Full-time",
+            locationUrn: "urn:li:fs_geo:102277331",
           },
         ],
       },
@@ -146,14 +148,29 @@ test("exact 19-column CSV and formatted XLSX match required spreadsheet layout",
   assert.equal(flat1["Experience"], "January 2020 - Present");
   assert.equal(flat1["Scrap Status"], "Uploaded company matches with scrapped company");
   assert.equal(flat1["Scrapped At"], "2023-12-01 20:11:01");
+  assert.equal(
+    flat1["Experience Location"],
+    'https://www.linkedin.com/search/results/people/?geoUrn=["103644278"]'
+  );
+
+  const flat2 = flattenProfile(sampleItems[1].data, sampleItems[1].normalized_url, {
+    sNo: 2,
+    fetchedAt: sampleItems[1].fetched_at,
+  });
+  assert.equal(
+    flat2["Experience Location"],
+    'https://www.linkedin.com/search/results/people/?geoUrn=["102277331"]'
+  );
 
   const dangerous = flattenProfile({ firstName: "=cmd|'/C calc'!A0" }, "", { sNo: 2 });
   assert.equal(dangerous["First Name"], "'=cmd|'/C calc'!A0");
+  assert.equal(dangerous["Experience Location"], "");
 
   const csv = profilesToCsvString(sampleItems, meta);
   const lines = csv.split("\r\n");
   assert.equal(lines[0], REPORT_HEADERS.join(","));
   assert.equal(lines.length, 3);
+  assert.ok(lines[1].includes('geoUrn=[""103644278""]'));
   assert.ok(lines[2].includes("5001 - 10000"));
   assert.ok(lines[2].includes("February 2022 - Present"));
   assert.ok(lines[2].includes("Full-time"));
