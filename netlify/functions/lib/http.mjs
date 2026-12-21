@@ -189,6 +189,14 @@ export function parseJsonBody(event, maxBytes = 512_000) {
   return parsed;
 }
 
+function sanitizeLogMessage(msg) {
+  return String(msg || "")
+    .replace(/apify_api_[A-Za-z0-9_-]+/g, "apify_api_[REDACTED]")
+    .replace(/sb_secret_[A-Za-z0-9_-]+/g, "sb_secret_[REDACTED]")
+    .replace(/eyJ[A-Za-z0-9_.-]{15,}/g, "[JWT_REDACTED]")
+    .slice(0, 300);
+}
+
 export function errorResponse(err, event = null, settings = null) {
   if (err instanceof HttpError) {
     return jsonResponse(
@@ -200,7 +208,12 @@ export function errorResponse(err, event = null, settings = null) {
     );
   }
 
-  console.error("[ScrapeItUp API Error]", err?.name || "Error");
+  // Log safe diagnostic details server-side for Netlify Function Logs (never exposed to browser).
+  console.error("[ScrapeItUp API Error]", {
+    name: err?.name || "Error",
+    code: err?.code || null,
+    message: sanitizeLogMessage(err?.message),
+  });
   return jsonResponse(
     500,
     { detail: "Internal server error. Please try again later." },

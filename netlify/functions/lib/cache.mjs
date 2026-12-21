@@ -7,10 +7,27 @@ import { HttpError } from "./http.mjs";
 
 const { Pool } = pg;
 
-function ensureSslInUrl(databaseUrl) {
-  if (databaseUrl.includes("sslmode=")) return databaseUrl;
-  const sep = databaseUrl.includes("?") ? "&" : "?";
-  return `${databaseUrl}${sep}sslmode=require`;
+function stripSslModeParam(databaseUrl) {
+  try {
+    const parsed = new URL(databaseUrl);
+    parsed.searchParams.delete("sslmode");
+    return parsed.toString();
+  } catch {
+    return databaseUrl;
+  }
+}
+
+function supabaseErr(op, error) {
+  const code = error?.code || "unknown";
+  let hint = "";
+  if (code === "PGRST205" || code === "42P01") {
+    hint = " — Run supabase/schema.sql in Supabase SQL Editor.";
+  } else if (code === "42501") {
+    hint = " — Use SUPABASE_SERVICE_ROLE_KEY (not anon/publishable key).";
+  }
+  const err = new Error(`Supabase ${op} failed (${code}): ${error?.message || "unknown"}${hint}`);
+  err.code = code;
+  return err;
 }
 
 function isWithinTtl(fetchedAt, ttlDays) {
@@ -214,7 +231,7 @@ class SupabaseRestStore {
       .select("id, email, password_hash, role, created_at")
       .eq("email", email)
       .maybeSingle();
-    if (error) throw new Error("Supabase user lookup failed");
+    if (error) throw supabaseErr("user lookup", error);
     return data || null;
   }
 
@@ -228,7 +245,7 @@ class SupabaseRestStore {
       if (error.code === "23505") {
         throw new HttpError(409, "An account with this email already exists.");
       }
-      throw new Error("Supabase user insert failed");
+      throw supabaseErr("user insert", error);
     }
     return data;
   }
@@ -240,7 +257,7 @@ class SupabaseRestStore {
       .eq("normalized_url", normalizedUrl)
       .maybeSingle();
 
-    if (error) throw new Error("Supabase cache read failed");
+    if (error) throw supabaseErr("cache read", error);
     if (!data || !isWithinTtl(data.fetched_at, ttlDays)) return null;
     return {
       data: data.raw_json,
@@ -259,7 +276,7 @@ class SupabaseRestStore {
       },
       { onConflict: "normalized_url" }
     );
-    if (error) throw new Error("Supabase cache write failed");
+    if (error) throw supabaseErr("cache write", error);
     return fetchedAt;
   }
 
@@ -270,7 +287,7 @@ class SupabaseRestStore {
         { user_id: userId, normalized_url: normalizedUrl },
         { onConflict: "user_id,normalized_url" }
       );
-    if (error) throw new Error("Supabase user_profiles link failed");
+    if (error) throw supabaseErr("user_profiles link", error);
   }
 
   async listUserProfiles(userId) {
@@ -280,7 +297,7 @@ class SupabaseRestStore {
       .eq("user_id", userId)
       .order("created_at", { ascending: false });
 
-    if (error) throw new Error("Supabase user_profiles list failed");
+    if (error) throw supabaseErr("user_profiles list", error);
     return (data || [])
       .filter((row) => row.profile_cache)
       .map((row) => ({
@@ -296,7 +313,7 @@ class SupabaseRestStore {
       .from("user_profiles")
       .select("*", { count: "exact", head: true })
       .eq("user_id", userId);
-    if (error) throw new Error("Supabase user_profiles count failed");
+    if (error) throw supabaseErr("user_profiles count", error);
     return count || 0;
   }
 
@@ -307,7 +324,7 @@ class SupabaseRestStore {
       .eq("user_id", userId)
       .eq("normalized_url", normalizedUrl)
       .select("normalized_url");
-    if (error) throw new Error("Supabase user_profiles delete failed");
+    if (error) throw supabaseErr("user_profiles delete", error);
     return Array.isArray(data) && data.length > 0;
   }
 
@@ -317,7 +334,7 @@ class SupabaseRestStore {
       .delete()
       .eq("user_id", userId)
       .select("normalized_url");
-    if (error) throw new Error("Supabase user_profiles clear failed");
+    if (error) throw supabaseErr("user_profiles clear", error);
     return Array.isArray(data) ? data.length : 0;
   }
 
@@ -326,7 +343,7 @@ class SupabaseRestStore {
       .from("profile_cache")
       .select("normalized_url, slug, raw_json, fetched_at")
       .order("fetched_at", { ascending: false });
-    if (error) throw new Error("Supabase admin list failed");
+    if (error) throw supabaseErr("admin list", error);
     return (data || []).map((row) => ({
       normalized_url: row.normalized_url,
       slug: row.slug,
@@ -341,7 +358,7 @@ class SupabaseRestStore {
       .delete()
       .neq("normalized_url", "")
       .select("normalized_url");
-    if (error) throw new Error("Supabase admin clear failed");
+    if (error) throw supabaseErr("admin clear", error);
     return Array.isArray(data) ? data.length : 0;
   }
 
@@ -352,10 +369,11 @@ class SupabaseRestStore {
       p_limit: limit,
       p_window_sec: windowSec,
     });
-    if (!rpcErr && Array.isArray(rpcRows) && rpcRows[0]) {
+    const rpcRow = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    if (!rpcErr && rpcRow && typeof rpcRow.allowed === "boolean") {
       return {
-        allowed: Boolean(rpcRows[0].allowed),
-        retryAfterSec: Number(rpcRows[0].retry_after_sec || 0),
+        allowed: rpcRow.allowed,
+        retryAfterSec: Number(rpcRow.retry_after_sec || 0),
       };
     }
 
@@ -366,14 +384,14 @@ class SupabaseRestStore {
       .eq("bucket_key", key)
       .maybeSingle();
 
-    if (error) throw new Error("Supabase rate limit read failed");
+    if (error) throw supabaseErr("rate limit read", error);
 
     if (!existing || now - new Date(existing.window_start).getTime() >= windowSec * 1000) {
       const { error: upsertErr } = await this.client.from("rate_limits").upsert(
         { bucket_key: key, window_start: new Date(now).toISOString(), count: 1 },
         { onConflict: "bucket_key" }
       );
-      if (upsertErr) throw new Error("Supabase rate limit write failed");
+      if (upsertErr) throw supabaseErr("rate limit write", upsertErr);
       return { allowed: true, retryAfterSec: 0 };
     }
 
@@ -389,7 +407,7 @@ class SupabaseRestStore {
       .from("rate_limits")
       .update({ count: existing.count + 1 })
       .eq("bucket_key", key);
-    if (incErr) throw new Error("Supabase rate limit update failed");
+    if (incErr) throw supabaseErr("rate limit update", incErr);
     return { allowed: true, retryAfterSec: 0 };
   }
 
@@ -402,7 +420,7 @@ class PostgresStore {
   constructor(databaseUrl) {
     this.backendName = "supabase_postgres";
     this.pool = new Pool({
-      connectionString: ensureSslInUrl(databaseUrl),
+      connectionString: stripSslModeParam(databaseUrl),
       max: 3,
       ssl: { rejectUnauthorized: false },
     });
