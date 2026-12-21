@@ -9,7 +9,6 @@ const state = {
   lastResult: null,
   health: null,
   user: null,
-  authMode: "login",
   activeModalRaw: null,
   toastTimer: null,
   isAnalyzing: false,
@@ -22,8 +21,6 @@ const el = {
   logoutBtn: document.getElementById("logout-btn"),
   authGate: document.getElementById("auth-gate"),
   workbench: document.getElementById("workbench"),
-  tabLogin: document.getElementById("tab-login"),
-  tabRegister: document.getElementById("tab-register"),
   authForm: document.getElementById("auth-form"),
   authEmail: document.getElementById("auth-email"),
   authPassword: document.getElementById("auth-password"),
@@ -132,18 +129,6 @@ function applyAuthGate(user) {
   }
 }
 
-function setAuthMode(mode) {
-  state.authMode = mode;
-  const isLogin = mode === "login";
-  el.tabLogin.classList.toggle("is-active", isLogin);
-  el.tabRegister.classList.toggle("is-active", !isLogin);
-  el.tabLogin.setAttribute("aria-selected", String(isLogin));
-  el.tabRegister.setAttribute("aria-selected", String(!isLogin));
-  el.authSubmitBtn.textContent = isLogin ? "Sign in" : "Create account";
-  el.authPassword.setAttribute("autocomplete", isLogin ? "current-password" : "new-password");
-  el.authError.classList.add("hidden");
-}
-
 async function handleAuthSubmit(event) {
   event.preventDefault();
   el.authError.classList.add("hidden");
@@ -159,20 +144,19 @@ async function handleAuthSubmit(event) {
 
   el.authSubmitBtn.disabled = true;
   try {
-    const action = state.authMode === "register" ? "register" : "login";
-    const res = await fetch(`/api/auth?action=${action}`, {
+    const res = await fetch("/api/auth?action=login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || "Authentication failed.");
+      throw new Error(data.detail || "Sign in failed.");
     }
     el.authPassword.value = "";
     applyAuthGate(data.user);
     await fetchHealth();
-    showToast(action === "register" ? "Account created" : "Signed in");
+    showToast("Signed in");
   } catch (err) {
     el.authError.textContent = err.message;
     el.authError.classList.remove("hidden");
@@ -184,9 +168,13 @@ async function handleAuthSubmit(event) {
 
 async function handleLogout() {
   await fetch("/api/auth?action=logout", { method: "POST" });
+  sessionStorage.removeItem(STORAGE_KEY);
+  el.apifyToken.value = "";
+  el.rememberToken.checked = false;
+  el.forgetTokenBtn.classList.add("hidden");
+  el.tokenVerifyStatus.textContent = "";
   el.authEmail.value = "";
   el.authPassword.value = "";
-  setAuthMode("login");
   applyAuthGate(null);
   showToast("Signed out");
 }
@@ -214,7 +202,8 @@ function updateStepper() {
 }
 
 function loadSavedToken() {
-  const saved = localStorage.getItem(STORAGE_KEY);
+  localStorage.removeItem(STORAGE_KEY);
+  const saved = sessionStorage.getItem(STORAGE_KEY);
   if (saved) {
     el.apifyToken.value = saved;
     el.rememberToken.checked = true;
@@ -225,10 +214,10 @@ function loadSavedToken() {
 function syncSavedToken() {
   const token = el.apifyToken.value.trim();
   if (el.rememberToken.checked && token) {
-    localStorage.setItem(STORAGE_KEY, token);
+    sessionStorage.setItem(STORAGE_KEY, token);
     el.forgetTokenBtn.classList.remove("hidden");
   } else if (!el.rememberToken.checked) {
-    localStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(STORAGE_KEY);
     el.forgetTokenBtn.classList.add("hidden");
   }
   updateStepper();
@@ -277,12 +266,21 @@ function setLoading(loading, label = "Extracting…") {
   updateStepper();
 }
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function createExternalLink(href, label) {
+  const a = document.createElement("a");
+  a.href = sanitizeHttpUrl(href, "#");
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.className = "text-link";
+  a.textContent = label;
+  return a;
+}
+
+function createTextCell(text, className = "") {
+  const td = document.createElement("td");
+  if (className) td.className = className;
+  td.textContent = text;
+  return td;
 }
 
 async function fetchHealth() {
@@ -325,7 +323,7 @@ async function handleVerifyToken() {
       body: JSON.stringify({ apify_token: token }),
     });
     const data = await res.json();
-    if (res.status === 401) {
+    if (res.status === 401 && /sign in/i.test(data.detail || "")) {
       applyAuthGate(null);
       throw new Error(data.detail || "Session expired. Please sign in.");
     }
@@ -348,19 +346,21 @@ async function handleVerifyToken() {
 function openDetailModal(title, flatProfile, rawProfile) {
   state.activeModalRaw = rawProfile;
   el.modalTitle.textContent = title || "Profile Details";
-  const entries = Object.entries(flatProfile).filter(([, v]) => v !== "");
-  el.modalBody.innerHTML = `
-    <div class="detail-kv">
-      ${entries
-        .map(
-          ([k, v]) => `
-            <div class="detail-key">${escapeHtml(k)}</div>
-            <div class="detail-val">${escapeHtml(v)}</div>
-          `
-        )
-        .join("")}
-    </div>
-  `;
+  el.modalBody.replaceChildren();
+
+  const grid = document.createElement("div");
+  grid.className = "detail-kv";
+  for (const [k, v] of Object.entries(flatProfile)) {
+    if (v === "") continue;
+    const keyDiv = document.createElement("div");
+    keyDiv.className = "detail-key";
+    keyDiv.textContent = k;
+    const valDiv = document.createElement("div");
+    valDiv.className = "detail-val";
+    valDiv.textContent = String(v);
+    grid.append(keyDiv, valDiv);
+  }
+  el.modalBody.appendChild(grid);
   el.detailModal.removeAttribute("inert");
   el.detailModal.classList.add("is-open");
   el.closeModalBtn.focus();
@@ -393,40 +393,49 @@ function renderResults(result) {
     el.datasetLink.classList.add("hidden");
   }
 
-  el.resultsTbody.innerHTML = "";
+  el.resultsTbody.replaceChildren();
   result.profiles.forEach((profile, idx) => {
     const flat = result.flattened_profiles[idx] || {};
     const tr = document.createElement("tr");
     const roleCompany = [flat.job_title, flat.company_name].filter(Boolean).join(" @ ");
-    const sourceBadge =
-      profile.source === "cache"
-        ? '<span class="badge badge-cache">Cached</span>'
-        : '<span class="badge badge-apify">Apify</span>';
-
     const followersText = flat.followers
       ? Number(flat.followers).toLocaleString("en-US")
       : "—";
-
     const safeProfileUrl = sanitizeHttpUrl(
       flat.profile_url,
       sanitizeHttpUrl(profile.normalized_url, "#")
     );
 
-    tr.innerHTML = `
-      <td>
-        <strong>${escapeHtml(flat.full_name || profile.slug || "Unknown")}</strong><br />
-        <a href="${escapeHtml(safeProfileUrl)}" target="_blank" rel="noopener noreferrer" class="text-link">LinkedIn profile</a>
-      </td>
-      <td>${escapeHtml(flat.headline || "—")}</td>
-      <td>${escapeHtml(roleCompany || "—")}</td>
-      <td>${escapeHtml(flat.location || flat.country || "—")}</td>
-      <td class="num">${escapeHtml(followersText)}</td>
-      <td>${sourceBadge}</td>
-      <td><button type="button" class="btn btn-ghost btn-sm inspect-btn">View all</button></td>
-    `;
-    tr.querySelector(".inspect-btn").addEventListener("click", () => {
+    const nameTd = document.createElement("td");
+    const nameStrong = document.createElement("strong");
+    nameStrong.textContent = flat.full_name || profile.slug || "Unknown";
+    nameTd.append(nameStrong, document.createElement("br"), createExternalLink(safeProfileUrl, "LinkedIn profile"));
+
+    const sourceTd = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = profile.source === "cache" ? "badge badge-cache" : "badge badge-apify";
+    badge.textContent = profile.source === "cache" ? "Cached" : "Apify";
+    sourceTd.appendChild(badge);
+
+    const actionTd = document.createElement("td");
+    const inspectBtn = document.createElement("button");
+    inspectBtn.type = "button";
+    inspectBtn.className = "btn btn-ghost btn-sm inspect-btn";
+    inspectBtn.textContent = "View all";
+    inspectBtn.addEventListener("click", () => {
       openDetailModal(flat.full_name || profile.normalized_url, flat, profile.data);
     });
+    actionTd.appendChild(inspectBtn);
+
+    tr.append(
+      nameTd,
+      createTextCell(flat.headline || "—"),
+      createTextCell(roleCompany || "—"),
+      createTextCell(flat.location || flat.country || "—"),
+      createTextCell(followersText, "num"),
+      sourceTd,
+      actionTd
+    );
     el.resultsTbody.appendChild(tr);
   });
 
@@ -639,7 +648,7 @@ async function loadCacheTable() {
     return;
   }
   el.cacheSection.classList.remove("hidden");
-  el.cacheTbody.innerHTML = "";
+  el.cacheTbody.replaceChildren();
   el.cacheCountPill.textContent = `Saved: ${data.count}`;
 
   const isEmpty = data.count === 0;
@@ -651,18 +660,29 @@ async function loadCacheTable() {
     const flat = data.flattened_profiles[idx] || {};
     const safeUrl = sanitizeHttpUrl(item.normalized_url, "#");
     const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="text-link">${escapeHtml(safeUrl)}</a></td>
-      <td>${escapeHtml(flat.full_name || "—")}</td>
-      <td>${escapeHtml(flat.headline || "—")}</td>
-      <td class="tabular">${escapeHtml(item.fetched_at.slice(0, 19).replace("T", " "))}</td>
-      <td><button type="button" class="btn btn-danger btn-sm del-cache-btn">Remove</button></td>
-    `;
-    tr.querySelector(".del-cache-btn").addEventListener("click", async () => {
+
+    const urlTd = document.createElement("td");
+    urlTd.appendChild(createExternalLink(safeUrl, safeUrl));
+
+    const actionTd = document.createElement("td");
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger btn-sm del-cache-btn";
+    delBtn.textContent = "Remove";
+    delBtn.addEventListener("click", async () => {
       await fetch(`/api/cache?url=${encodeURIComponent(item.normalized_url)}`, { method: "DELETE" });
       showToast("Removed from history");
       await loadCacheTable();
     });
+    actionTd.appendChild(delBtn);
+
+    tr.append(
+      urlTd,
+      createTextCell(flat.full_name || "—"),
+      createTextCell(flat.headline || "—"),
+      createTextCell(item.fetched_at.slice(0, 19).replace("T", " "), "tabular"),
+      actionTd
+    );
     el.cacheTbody.appendChild(tr);
   });
 }
@@ -722,8 +742,6 @@ function initHoldToClear() {
   });
 }
 
-el.tabLogin.addEventListener("click", () => setAuthMode("login"));
-el.tabRegister.addEventListener("click", () => setAuthMode("register"));
 el.authForm.addEventListener("submit", handleAuthSubmit);
 el.logoutBtn.addEventListener("click", handleLogout);
 
@@ -740,6 +758,7 @@ el.apifyToken.addEventListener("input", () => {
   syncSavedToken();
 });
 el.forgetTokenBtn.addEventListener("click", () => {
+  sessionStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(STORAGE_KEY);
   el.apifyToken.value = "";
   el.rememberToken.checked = false;

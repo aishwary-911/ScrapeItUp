@@ -60,8 +60,27 @@ export async function verifyApifyToken(token, ClientCtor = ApifyClient) {
   let userInfo;
   try {
     userInfo = await client.user().get();
-  } catch {
-    throw new HttpError(401, "Apify rejected this API token.");
+  } catch (err) {
+    const status = err?.statusCode;
+    if (status === 403) {
+      // Scoped Apify tokens may lack users:read; test runs:read before rejecting.
+      try {
+        await client.runs().list({ limit: 1 });
+        return { valid: true, username: "scoped-token", plan_id: "" };
+      } catch {
+        throw new HttpError(
+          403,
+          "Token lacks required Apify permissions. Use your Personal API token."
+        );
+      }
+    }
+    if (status === 401 || err?.type === "user-or-token-not-found") {
+      throw new HttpError(
+        401,
+        "Invalid or expired Apify API token. Copy your Personal API token (apify_api_...) from Apify Console -> Settings -> API & Integrations."
+      );
+    }
+    throw new HttpError(502, "Could not reach Apify API. Check your network and try again.");
   }
   if (!userInfo) {
     throw new HttpError(401, "Could not verify Apify token.");

@@ -53,11 +53,7 @@
           <div class="card-head">
             <div>
               <h1 id="auth-heading" class="auth-title">Sign in to ScrapeItUp</h1>
-              <p class="muted">Authentication is required to access the LinkedIn CSV extractor.</p>
-            </div>
-            <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
-              <button type="button" class="tab-btn is-active" id="tab-login" role="tab" aria-selected="true">Sign in</button>
-              <button type="button" class="tab-btn" id="tab-register" role="tab" aria-selected="false">Create account</button>
+              <p class="muted">Invite-only access. Sign in with an approved account.</p>
             </div>
           </div>
 
@@ -67,7 +63,7 @@
               <input type="email" id="auth-email" autocomplete="email" placeholder="you@example.com" required />
             </div>
             <div class="field-group">
-              <label for="auth-password">Password <span class="muted">(min 10 characters)</span></label>
+              <label for="auth-password">Password</label>
               <input type="password" id="auth-password" autocomplete="current-password" placeholder="••••••••••" required />
             </div>
             <div class="actions-bar">
@@ -144,7 +140,7 @@
               <div class="token-meta">
                 <label class="inline-check">
                   <input type="checkbox" id="remember-token" />
-                  <span>Remember token in this browser</span>
+                  <span>Keep token for this tab session only</span>
                 </label>
                 <span id="token-verify-status" aria-live="polite"></span>
               </div>

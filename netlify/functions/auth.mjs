@@ -6,6 +6,7 @@ import {
   getSessionUser,
   hashPassword,
   normalizeEmail,
+  requireAdmin,
   signSessionToken,
   verifyPassword,
 } from "./lib/auth.mjs";
@@ -19,7 +20,7 @@ import {
   jsonResponse,
   parseJsonBody,
 } from "./lib/http.mjs";
-import { enforceRateLimit } from "./lib/rateLimit.mjs";
+import { enforceRateLimit, resetRateLimit } from "./lib/rateLimit.mjs";
 
 const DUMMY_HASH =
   "scrypt$16384$8$1$00000000000000000000000000000000$" + "0".repeat(128);
@@ -64,54 +65,60 @@ export async function handler(event) {
     const body = parseJsonBody(event);
 
     if (action === "register") {
-      if (process.env.DISABLE_REGISTRATION === "true") {
-        throw new HttpError(403, "Public registration is disabled.");
+      // Invite-only: public self-signup is disabled; only an admin with X-Admin-Secret may provision users.
+      try {
+        requireAdmin(event, settings, null);
+      } catch {
+        throw new HttpError(
+          403,
+          "Public registration is disabled. Only pre-approved accounts can sign in."
+        );
       }
-      await enforceRateLimit({
-        store,
-        event,
-        bucket: "auth-register",
-        limit: 5,
-        windowSec: settings.rateLimitWindowSec,
-      });
 
       const email = normalizeEmail(body.email);
-      const passwordHash = await hashPassword(body.password);
-      // Never accept role from client input; always assign "user".
+      const passwordHash = await hashPassword(body.password, email);
+      const role = body.role === "admin" ? "admin" : "user";
+
       const created = await store.createUser({
         id: crypto.randomUUID(),
         email,
         passwordHash,
-        role: "user",
+        role,
       });
 
-      const safeUser = { id: created.id, email: created.email, role: "user" };
-      const token = signSessionToken(safeUser, settings);
-      return jsonResponse(
-        201,
-        { authenticated: true, user: safeUser },
-        event,
-        settings,
-        { "Set-Cookie": buildSessionCookieHeader(token, event, settings) }
-      );
+      const safeUser = { id: created.id, email: created.email, role };
+      return jsonResponse(201, { created: true, user: safeUser }, event, settings);
     }
 
     if (action === "login") {
+      const email = normalizeEmail(body.email);
+      const password = String(body.password || "");
+      if (!password) {
+        throw new HttpError(400, "Enter your password.");
+      }
+
       await enforceRateLimit({
         store,
         event,
         bucket: "auth-login",
-        limit: 10,
+        limit: 15,
         windowSec: settings.rateLimitWindowSec,
       });
 
-      const email = normalizeEmail(body.email);
-      const password = String(body.password || "");
+      await enforceRateLimit({
+        store,
+        event,
+        bucket: "auth-login-acct",
+        limit: 10,
+        windowSec: settings.rateLimitWindowSec,
+        subject: email,
+      });
+
       const user = await store.findUserByEmail(email);
 
       if (!user) {
         // Equalize timing when user does not exist.
-        await verifyPassword(password || "dummy-password", DUMMY_HASH);
+        await verifyPassword(password, DUMMY_HASH);
         throw new HttpError(401, "Invalid email or password.");
       }
 
@@ -119,6 +126,10 @@ export async function handler(event) {
       if (!ok) {
         throw new HttpError(401, "Invalid email or password.");
       }
+
+      // Reset failed-login counters on successful authentication.
+      await resetRateLimit({ store, event, bucket: "auth-login" });
+      await resetRateLimit({ store, event, bucket: "auth-login-acct", subject: email });
 
       const safeUser = {
         id: user.id,

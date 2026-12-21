@@ -39,3 +39,48 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE profile_cache ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
+
+-- Atomic rate-limit counter used by Netlify Functions (service role only)
+CREATE OR REPLACE FUNCTION consume_rate_limit(
+    p_bucket_key TEXT,
+    p_limit INTEGER,
+    p_window_sec INTEGER
+)
+RETURNS TABLE(allowed BOOLEAN, retry_after_sec INTEGER)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_now TIMESTAMPTZ := NOW();
+    v_cutoff TIMESTAMPTZ := v_now - make_interval(secs => p_window_sec);
+    v_window_start TIMESTAMPTZ;
+    v_count INTEGER;
+BEGIN
+    INSERT INTO rate_limits (bucket_key, window_start, count)
+    VALUES (p_bucket_key, v_now, 1)
+    ON CONFLICT (bucket_key) DO UPDATE SET
+        count = CASE
+            WHEN rate_limits.window_start < v_cutoff THEN 1
+            ELSE rate_limits.count + 1
+        END,
+        window_start = CASE
+            WHEN rate_limits.window_start < v_cutoff THEN v_now
+            ELSE rate_limits.window_start
+        END
+    RETURNING rate_limits.window_start, rate_limits.count
+    INTO v_window_start, v_count;
+
+    IF v_count > p_limit THEN
+        allowed := FALSE;
+        retry_after_sec := GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_window_start + make_interval(secs => p_window_sec) - v_now)))::INTEGER);
+    ELSE
+        allowed := TRUE;
+        retry_after_sec := 0;
+    END IF;
+    RETURN NEXT;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION consume_rate_limit(TEXT, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION consume_rate_limit(TEXT, INTEGER, INTEGER) TO service_role;

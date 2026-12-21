@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 
@@ -22,16 +24,64 @@ function isWithinTtl(fetchedAt, ttlDays) {
  * In-memory store used ONLY in local dev/unit tests when no database env vars are configured.
  */
 export class MemoryStore {
-  constructor() {
+  constructor(persistPath = "") {
     this.backendName = "memory_dev";
+    this.persistPath = persistPath;
     this.usersByEmail = new Map();
     this.usersById = new Map();
     this.profiles = new Map();
     this.userLinks = new Map(); // userId -> Set<normalizedUrl>
     this.rateLimits = new Map();
+    this._lastMtimeMs = 0;
+    this._loadFromDisk();
+  }
+
+  _loadFromDisk() {
+    if (!this.persistPath || !fs.existsSync(this.persistPath)) return;
+    try {
+      const stat = fs.statSync(this.persistPath);
+      if (stat.mtimeMs <= this._lastMtimeMs) return;
+      this._lastMtimeMs = stat.mtimeMs;
+      const raw = JSON.parse(fs.readFileSync(this.persistPath, "utf8"));
+      this.usersByEmail.clear();
+      this.usersById.clear();
+      for (const u of raw.users || []) {
+        this.usersByEmail.set(u.email, u);
+        this.usersById.set(u.id, u);
+      }
+      this.profiles.clear();
+      for (const [url, entry] of Object.entries(raw.profiles || {})) {
+        this.profiles.set(url, entry);
+      }
+      this.userLinks.clear();
+      for (const [uid, urls] of Object.entries(raw.userLinks || {})) {
+        this.userLinks.set(uid, new Set(urls));
+      }
+    } catch {
+      // ignore corrupt dev cache file
+    }
+  }
+
+  _saveToDisk() {
+    if (!this.persistPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
+      const payload = {
+        users: [...this.usersByEmail.values()],
+        profiles: Object.fromEntries(this.profiles.entries()),
+        userLinks: Object.fromEntries(
+          [...this.userLinks.entries()].map(([uid, set]) => [uid, [...set]])
+        ),
+      };
+      fs.writeFileSync(this.persistPath, JSON.stringify(payload, null, 2));
+      this._lastMtimeMs = fs.statSync(this.persistPath).mtimeMs;
+    } catch {
+      // best effort in local dev
+    }
   }
 
   async findUserByEmail(email) {
+    this._loadFromDisk();
     return this.usersByEmail.get(email) || null;
   }
 
@@ -48,6 +98,7 @@ export class MemoryStore {
     };
     this.usersByEmail.set(email, user);
     this.usersById.set(id, user);
+    this._saveToDisk();
     return user;
   }
 
@@ -60,6 +111,7 @@ export class MemoryStore {
   async upsertProfile(normalizedUrl, slug, data) {
     const fetchedAt = new Date().toISOString();
     this.profiles.set(normalizedUrl, { data, slug, fetched_at: fetchedAt });
+    this._saveToDisk();
     return fetchedAt;
   }
 
@@ -68,6 +120,7 @@ export class MemoryStore {
       this.userLinks.set(userId, new Set());
     }
     this.userLinks.get(userId).add(normalizedUrl);
+    this._saveToDisk();
   }
 
   async listUserProfiles(userId) {
@@ -94,13 +147,16 @@ export class MemoryStore {
   async deleteUserProfile(userId, normalizedUrl) {
     const urls = this.userLinks.get(userId);
     if (!urls) return false;
-    return urls.delete(normalizedUrl);
+    const deleted = urls.delete(normalizedUrl);
+    if (deleted) this._saveToDisk();
+    return deleted;
   }
 
   async clearUserProfiles(userId) {
     const urls = this.userLinks.get(userId);
     const count = urls ? urls.size : 0;
     this.userLinks.delete(userId);
+    this._saveToDisk();
     return count;
   }
 
@@ -117,6 +173,7 @@ export class MemoryStore {
     const count = this.profiles.size;
     this.profiles.clear();
     this.userLinks.clear();
+    this._saveToDisk();
     return count;
   }
 
@@ -136,6 +193,10 @@ export class MemoryStore {
     }
     existing.count += 1;
     return { allowed: true, retryAfterSec: 0 };
+  }
+
+  async resetRateLimit(key) {
+    this.rateLimits.delete(key);
   }
 }
 
@@ -285,6 +346,19 @@ class SupabaseRestStore {
   }
 
   async consumeRateLimit(key, limit, windowSec) {
+    // Prefer atomic Postgres RPC when available; fall back safely if RPC isn't installed yet.
+    const { data: rpcRows, error: rpcErr } = await this.client.rpc("consume_rate_limit", {
+      p_bucket_key: key,
+      p_limit: limit,
+      p_window_sec: windowSec,
+    });
+    if (!rpcErr && Array.isArray(rpcRows) && rpcRows[0]) {
+      return {
+        allowed: Boolean(rpcRows[0].allowed),
+        retryAfterSec: Number(rpcRows[0].retry_after_sec || 0),
+      };
+    }
+
     const now = Date.now();
     const { data: existing, error } = await this.client
       .from("rate_limits")
@@ -317,6 +391,10 @@ class SupabaseRestStore {
       .eq("bucket_key", key);
     if (incErr) throw new Error("Supabase rate limit update failed");
     return { allowed: true, retryAfterSec: 0 };
+  }
+
+  async resetRateLimit(key) {
+    await this.client.from("rate_limits").delete().eq("bucket_key", key);
   }
 }
 
@@ -530,9 +608,14 @@ class PostgresStore {
     }
     return { allowed: true, retryAfterSec: 0 };
   }
+
+  async resetRateLimit(key) {
+    await this.ensureTables();
+    await this.pool.query("DELETE FROM rate_limits WHERE bucket_key = $1", [key]);
+  }
 }
 
-const DEV_FALLBACK_STORE = new MemoryStore();
+let devFallbackStore = null;
 
 export function createStoreFromSettings(settings) {
   if (settings.supabaseUrl && settings.supabaseServiceRoleKey) {
@@ -547,5 +630,8 @@ export function createStoreFromSettings(settings) {
       "Database is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
     );
   }
-  return DEV_FALLBACK_STORE;
+  if (!devFallbackStore) {
+    devFallbackStore = new MemoryStore((process.env.LOCAL_DEV_STORE_FILE || "").trim());
+  }
+  return devFallbackStore;
 }

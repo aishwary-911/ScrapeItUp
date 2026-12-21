@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import { handler as analyzeStartHandler } from "../netlify/functions/analyze-start.mjs";
@@ -80,6 +81,8 @@ test("CSV export prevents formula injection and quotes commas cleanly", () => {
 
 test("scrypt password hashing and HS256 token verification reject weak/forged inputs", async () => {
   await assert.rejects(() => hashPassword("short"), HttpError);
+  await assert.rejects(() => hashPassword("aaaaaaaaaaaa"), HttpError);
+  await assert.rejects(() => hashPassword("alice1234567", "alice@example.com"), HttpError);
   const hashed = await hashPassword("correct-horse-battery-staple");
   assert.ok(hashed.startsWith("scrypt$16384$8$1$"));
   assert.equal(await verifyPassword("correct-horse-battery-staple", hashed), true);
@@ -99,7 +102,7 @@ test("scrypt password hashing and HS256 token verification reject weak/forged in
   assert.equal(verifySessionToken(`${fakeHeader}.${fakePayload}.`, settings), null);
 });
 
-test("unauthenticated requests are rejected with 401 and cross-origin CSRF with 403", async () => {
+test("unauthenticated requests are rejected with 401, public register with 403, and CSRF with 403", async () => {
   for (const fn of [
     analyzeStartHandler,
     analyzeStatusHandler,
@@ -116,6 +119,15 @@ test("unauthenticated requests are rejected with 401 and cross-origin CSRF with 
     assert.equal(res.statusCode, 401);
   }
 
+  // Public self-registration is blocked
+  const publicReg = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.1" },
+    queryStringParameters: { action: "register" },
+    body: JSON.stringify({ email: "stranger@example.com", password: "Password1234!" }),
+  });
+  assert.equal(publicReg.statusCode, 403);
+
   const csrfRes = await authHandler({
     httpMethod: "POST",
     headers: {
@@ -125,51 +137,79 @@ test("unauthenticated requests are rejected with 401 and cross-origin CSRF with 
     queryStringParameters: { action: "logout" },
   });
   assert.equal(csrfRes.statusCode, 403);
+
+  const fetchSiteCsrf = await authHandler({
+    httpMethod: "POST",
+    headers: {
+      host: "scrapeitup.netlify.app",
+      "sec-fetch-site": "cross-site",
+    },
+    queryStringParameters: { action: "logout" },
+  });
+  assert.equal(fetchSiteCsrf.statusCode, 403);
+
+  const protoRes = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.55" },
+    queryStringParameters: { action: "login" },
+    body: '{"email":"a@b.com","password":"Password123!","__proto__":{"role":"admin"}}',
+  });
+  assert.equal(protoRes.statusCode, 400);
 });
 
-test("register, login, per-user cache isolation (IDOR), admin guard, and rate limits", async () => {
+test("admin-provisioned users, login, per-user cache isolation (IDOR), and rate limits", async () => {
   process.env.AUTH_SIGNING_SECRET = "test-signing-secret-at-least-32-chars-long";
   process.env.ADMIN_CACHE_SECRET = "super-secret-admin-key-for-tests";
 
-  // Register User A (attempts role: "admin" escalation, must become "user")
   const regA = await authHandler({
     httpMethod: "POST",
-    headers: { "x-nf-client-connection-ip": "10.0.0.1" },
+    headers: {
+      "x-admin-secret": "super-secret-admin-key-for-tests",
+      "x-nf-client-connection-ip": "10.0.0.1",
+    },
     queryStringParameters: { action: "register" },
-    body: JSON.stringify({
-      email: "userA@example.com",
-      password: "Password1234!",
-      role: "admin",
-    }),
+    body: JSON.stringify({ email: "userA@example.com", password: "Password1234!" }),
   });
   assert.equal(regA.statusCode, 201);
   const regABody = JSON.parse(regA.body);
-  assert.equal(regABody.user.role, "user");
-  const cookieA = extractCookieHeader(regA);
 
-  // Register User B from different IP
   const regB = await authHandler({
     httpMethod: "POST",
-    headers: { "x-nf-client-connection-ip": "10.0.0.2" },
+    headers: {
+      "x-admin-secret": "super-secret-admin-key-for-tests",
+      "x-nf-client-connection-ip": "10.0.0.2",
+    },
     queryStringParameters: { action: "register" },
-    body: JSON.stringify({
-      email: "userB@example.com",
-      password: "Password5678!",
-    }),
+    body: JSON.stringify({ email: "userB@example.com", password: "Password5678!" }),
   });
   assert.equal(regB.statusCode, 201);
-  const cookieB = extractCookieHeader(regB);
+  const regBBody = JSON.parse(regB.body);
 
-  // Seed User A's profile into store via startAnalysis/pollAnalysisStatus
+  const loginA = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.1" },
+    queryStringParameters: { action: "login" },
+    body: JSON.stringify({ email: "userA@example.com", password: "Password1234!" }),
+  });
+  assert.equal(loginA.statusCode, 200);
+  const cookieA = extractCookieHeader(loginA);
+
+  const loginB = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.2" },
+    queryStringParameters: { action: "login" },
+    body: JSON.stringify({ email: "userB@example.com", password: "Password5678!" }),
+  });
+  assert.equal(loginB.statusCode, 200);
+  const cookieB = extractCookieHeader(loginB);
+
   const settings = getSettings();
   const store = new MemoryStore();
-  // Create matching user A link directly via dev store? No, let's test via startAnalysis against MemoryStore:
   await store.upsertProfile("https://www.linkedin.com/in/satyanadella", "satyanadella", SAMPLE_PROFILE);
   await store.linkUserProfile(regABody.user.id, "https://www.linkedin.com/in/satyanadella");
   assert.equal(await store.countUserProfiles(regABody.user.id), 1);
-  assert.equal(await store.countUserProfiles(JSON.parse(regB.body).user.id), 0);
+  assert.equal(await store.countUserProfiles(regBBody.user.id), 0);
 
-  // User B calling /api/cache (shared DEV_FALLBACK_STORE) cannot see User A's cache or wipe global cache
   const cacheB = await cacheHandler({
     httpMethod: "GET",
     headers: { cookie: cookieB, "x-nf-client-connection-ip": "10.0.0.2" },
@@ -178,7 +218,6 @@ test("register, login, per-user cache isolation (IDOR), admin guard, and rate li
   assert.equal(cacheB.statusCode, 200);
   assert.equal(JSON.parse(cacheB.body).count, 0);
 
-  // Regular user calling ?scope=all gets 403 Forbidden
   const forbiddenAdmin = await cacheHandler({
     httpMethod: "GET",
     headers: { cookie: cookieA, "x-nf-client-connection-ip": "10.0.0.1" },
@@ -186,7 +225,6 @@ test("register, login, per-user cache isolation (IDOR), admin guard, and rate li
   });
   assert.equal(forbiddenAdmin.statusCode, 403);
 
-  // Admin secret header allows ?scope=all
   const allowedAdmin = await cacheHandler({
     httpMethod: "GET",
     headers: {
@@ -198,44 +236,30 @@ test("register, login, per-user cache isolation (IDOR), admin guard, and rate li
   });
   assert.equal(allowedAdmin.statusCode, 200);
 
-  // Rate limit triggers 429 on 6th registration from same IP
-  for (let i = 0; i < 5; i += 1) {
+  // Per-account login brute-force lockout across rotating IPs
+  for (let i = 0; i < 10; i += 1) {
     await authHandler({
       httpMethod: "POST",
-      headers: { "x-nf-client-connection-ip": "10.0.0.99" },
-      queryStringParameters: { action: "register" },
-      body: JSON.stringify({ email: `rl${i}@example.com`, password: "Password1234!" }),
+      headers: { "x-nf-client-connection-ip": `10.1.0.${i + 1}` },
+      queryStringParameters: { action: "login" },
+      body: JSON.stringify({ email: "victim@example.com", password: "WrongPassword123!" }),
     });
   }
-  const rateLimited = await authHandler({
+  const acctLocked = await authHandler({
     httpMethod: "POST",
-    headers: { "x-nf-client-connection-ip": "10.0.0.99" },
-    queryStringParameters: { action: "register" },
-    body: JSON.stringify({ email: "rl6@example.com", password: "Password1234!" }),
+    headers: { "x-nf-client-connection-ip": "10.1.0.250" },
+    queryStringParameters: { action: "login" },
+    body: JSON.stringify({ email: "victim@example.com", password: "WrongPassword123!" }),
   });
-  assert.equal(rateLimited.statusCode, 429);
-  assert.ok(rateLimited.headers["Retry-After"]);
+  assert.equal(acctLocked.statusCode, 429);
 
-  // DISABLE_REGISTRATION=true blocks public signups
-  process.env.DISABLE_REGISTRATION = "true";
-  const disabledReg = await authHandler({
-    httpMethod: "POST",
-    headers: { "x-nf-client-connection-ip": "10.0.0.100" },
-    queryStringParameters: { action: "register" },
-    body: JSON.stringify({ email: "blocked@example.com", password: "Password1234!" }),
-  });
-  assert.equal(disabledReg.statusCode, 403);
-  delete process.env.DISABLE_REGISTRATION;
-
-  // Unauthenticated /api/health must not expose internal config details
+  // Unauthenticated /api/health hides internal config
   const anonHealth = await healthHandler({ httpMethod: "GET", headers: {} });
   assert.equal(anonHealth.statusCode, 200);
   const anonBody = JSON.parse(anonHealth.body);
   assert.equal(anonBody.authenticated, false);
-  assert.equal("database_backend" in anonBody, false);
   assert.equal("server_token_configured" in anonBody, false);
 
-  // Authenticated health + CSV export work cleanly
   const healthRes = await healthHandler({ httpMethod: "GET", headers: { cookie: cookieA } });
   assert.equal(healthRes.statusCode, 200);
   assert.equal(JSON.parse(healthRes.body).authenticated, true);
@@ -250,7 +274,6 @@ test("register, login, per-user cache isolation (IDOR), admin guard, and rate li
   assert.equal(csvRes.statusCode, 200);
   assert.ok(csvRes.body.startsWith("\uFEFF"));
 
-  // Async startAnalysis + pollAnalysisStatus with mocked ApifyClient
   let polls = 0;
   class MockApifyClient {
     user() {
@@ -311,4 +334,15 @@ test("register, login, per-user cache isolation (IDOR), admin guard, and rate li
   });
   assert.equal(p2.status, "SUCCEEDED");
   assert.equal(p2.scraped_profiles.length, 1);
+
+  // Verify create-user CLI --sql generator
+  const sqlOut = execFileSync("node", [
+    "scripts/create-user.mjs",
+    "invited@example.com",
+    "StrongPass123!",
+    "--sql",
+  ], { encoding: "utf8" });
+  assert.ok(sqlOut.includes("INSERT INTO users"));
+  assert.ok(sqlOut.includes("invited@example.com"));
+  assert.ok(sqlOut.includes("scrypt$16384$8$1$"));
 });

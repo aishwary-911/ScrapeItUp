@@ -38,7 +38,7 @@ export function normalizeEmail(rawEmail) {
   return normalized;
 }
 
-export function validatePassword(rawPassword) {
+export function validatePassword(rawPassword, email = "") {
   const password = String(rawPassword || "");
   if (password.length < 10) {
     throw new HttpError(400, "Password must be at least 10 characters long.");
@@ -46,11 +46,20 @@ export function validatePassword(rawPassword) {
   if (password.length > 128) {
     throw new HttpError(400, "Password must be 128 characters or fewer.");
   }
+  if (new Set(password).size < 4) {
+    throw new HttpError(400, "Password is too repetitive. Mix more unique characters.");
+  }
+  if (email) {
+    const localPart = email.split("@")[0];
+    if (localPart && localPart.length >= 4 && password.toLowerCase().includes(localPart)) {
+      throw new HttpError(400, "Password cannot contain your email address.");
+    }
+  }
   return password;
 }
 
-export async function hashPassword(rawPassword) {
-  const password = validatePassword(rawPassword);
+export async function hashPassword(rawPassword, email = "") {
+  const password = validatePassword(rawPassword, email);
   const salt = crypto.randomBytes(16);
   const derived = await scryptAsync(password, salt, SCRYPT_KEYLEN, {
     N: SCRYPT_N,

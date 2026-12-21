@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { HttpError } from "./http.mjs";
 
 /**
@@ -23,9 +24,12 @@ export async function enforceRateLimit({
   bucket,
   limit,
   windowSec,
+  subject = "",
 }) {
-  const ip = getClientIp(event);
-  const key = `${bucket}:${ip}`;
+  const identifier = subject
+    ? crypto.createHash("sha256").update(subject).digest("hex").slice(0, 24)
+    : getClientIp(event);
+  const key = `${bucket}:${identifier}`;
   const result = await store.consumeRateLimit(key, limit, windowSec);
   if (!result.allowed) {
     throw new HttpError(
@@ -34,4 +38,12 @@ export async function enforceRateLimit({
       { "Retry-After": String(result.retryAfterSec) }
     );
   }
+}
+
+export async function resetRateLimit({ store, event, bucket, subject = "" }) {
+  if (typeof store?.resetRateLimit !== "function") return;
+  const identifier = subject
+    ? crypto.createHash("sha256").update(subject).digest("hex").slice(0, 24)
+    : getClientIp(event);
+  await store.resetRateLimit(`${bucket}:${identifier}`);
 }

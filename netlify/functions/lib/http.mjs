@@ -1,6 +1,8 @@
 /**
- * Shared HTTP response, CORS, CSRF, and safe error-handling helpers for Netlify Functions.
+ * Shared HTTP response, CORS, CSRF, prototype-pollution, and safe error helpers.
  */
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export class HttpError extends Error {
   constructor(statusCode, message, extraHeaders = {}) {
@@ -51,7 +53,7 @@ export function buildCorsHeaders(event, settings) {
 }
 
 /**
- * Block cross-origin CSRF attempts on state-changing requests (POST, DELETE, PUT, PATCH).
+ * Block cross-origin CSRF attempts via Origin, Referer, and Fetch Metadata headers.
  */
 export function assertSameOriginOrAllowed(event, settings) {
   const method = (event?.httpMethod || "GET").toUpperCase();
@@ -59,7 +61,13 @@ export function assertSameOriginOrAllowed(event, settings) {
     return;
   }
 
+  const fetchSite = getHeader(event, "sec-fetch-site").toLowerCase();
   const origin = getHeader(event, "origin");
+
+  if (fetchSite === "cross-site" && (!origin || !settings?.allowedOrigins?.includes(origin))) {
+    throw new HttpError(403, "Forbidden: cross-site request rejected.");
+  }
+
   if (origin) {
     if (!isOriginAllowed(origin, event, settings)) {
       throw new HttpError(403, "Forbidden: cross-origin request rejected.");
@@ -102,7 +110,9 @@ export function jsonResponse(statusCode, payload, event = null, settings = null,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "Pragma": "no-cache",
       "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex",
       ...(event && settings ? buildCorsHeaders(event, settings) : {}),
       ...extraHeaders,
     },
@@ -118,11 +128,33 @@ export function csvResponse(csvText, filename = "linkedin_profiles.csv", event =
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="${safeName}"`,
       "Cache-Control": "no-store",
+      "Pragma": "no-cache",
       "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex",
       ...(event && settings ? buildCorsHeaders(event, settings) : {}),
     },
     body: "\uFEFF" + csvText,
   };
+}
+
+function assertNoForbiddenKeysAndDepth(value, depth = 0) {
+  if (depth > 16) {
+    throw new HttpError(400, "JSON nesting depth limit exceeded.");
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertNoForbiddenKeysAndDepth(item, depth + 1);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (FORBIDDEN_KEYS.has(key)) {
+        throw new HttpError(400, "Forbidden property key in JSON payload.");
+      }
+      assertNoForbiddenKeysAndDepth(value[key], depth + 1);
+    }
+  }
 }
 
 export function parseJsonBody(event, maxBytes = 512_000) {
@@ -139,20 +171,24 @@ export function parseJsonBody(event, maxBytes = 512_000) {
 
   let parsed;
   try {
-    parsed = JSON.parse(raw);
-  } catch {
+    parsed = JSON.parse(raw, (key, val) => {
+      if (FORBIDDEN_KEYS.has(key)) {
+        throw new HttpError(400, "Forbidden property key in JSON payload.");
+      }
+      return val;
+    });
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
     throw new HttpError(400, "Invalid JSON request body.");
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new HttpError(400, "JSON body must be an object.");
   }
+  assertNoForbiddenKeysAndDepth(parsed);
   return parsed;
 }
 
-/**
- * Return safe client-facing error messages; never expose stack traces or DB internals.
- */
 export function errorResponse(err, event = null, settings = null) {
   if (err instanceof HttpError) {
     return jsonResponse(
@@ -164,7 +200,6 @@ export function errorResponse(err, event = null, settings = null) {
     );
   }
 
-  // Log only generic operational message server-side (never tokens or request bodies).
   console.error("[ScrapeItUp API Error]", err?.name || "Error");
   return jsonResponse(
     500,
