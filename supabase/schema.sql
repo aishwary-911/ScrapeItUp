@@ -154,3 +154,8 @@ GRANT EXECUTE ON FUNCTION consume_rate_limit(TEXT, INTEGER, INTEGER) TO service_
 
 REVOKE ALL ON FUNCTION increment_api_key_usage(TEXT, INTEGER, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION increment_api_key_usage(TEXT, INTEGER, TEXT) TO service_role;
+
+-- Ensure service_role has table/schema privileges even if default grants were restricted
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;

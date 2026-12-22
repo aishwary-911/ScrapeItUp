@@ -99,7 +99,7 @@ test("normalizeLinkedinUrl and normalizeUrlList enforce allowlist and bounds", (
   assert.throws(() => normalizeLinkedinUrl("https://example.com/in/someone"), HttpError);
   assert.throws(() => normalizeLinkedinUrl("javascript:alert(1)"), HttpError);
   assert.throws(
-    () => normalizeUrlList(Array.from({ length: 51 }, (_, i) => `https://linkedin.com/in/u${i}`)),
+    () => normalizeUrlList(Array.from({ length: 101 }, (_, i) => `https://linkedin.com/in/u${i}`)),
     HttpError
   );
 });

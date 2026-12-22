@@ -1,7 +1,7 @@
 import { HttpError } from "./http.mjs";
 
 const LINKEDIN_SLUG_RE = /^\/in\/([^/?#]+)/;
-const MAX_URLS_ARRAY = 50;
+const MAX_URLS_ARRAY = 100;
 const MAX_URL_LENGTH = 500;
 
 /**

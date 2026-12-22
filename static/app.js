@@ -821,6 +821,78 @@ function renderResults(result) {
   updateStepper();
 }
 
+async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
+  setLoading(true, `${batchLabel}Checking cache…`);
+
+  const startRes = await fetch("/api/analyze-start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      urls: batchUrls,
+      input_metadata: inputMeta,
+      bypass_cache: el.bypassCache.checked,
+    }),
+  });
+
+  const startData = await startRes.json();
+  if (startRes.status === 401) {
+    applyAuthGate(null);
+    return { abortedAuth: true };
+  }
+  if (!startRes.ok) {
+    if (startRes.status === 429) {
+      await fetchHealthQuietly();
+    }
+    throw new Error(startData.detail || "Failed to start extraction.");
+  }
+
+  updateQuotaUI(startData);
+
+  if (!startData.run_id) {
+    return mergeOrderedResults(startData, {
+      scraped_profiles: [],
+      flattened_scraped_profiles: [],
+      missing_urls: [],
+    });
+  }
+
+  const startedAt = Date.now();
+  while (true) {
+    const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+    setLoading(true, `${batchLabel}Extracting (${elapsedSec}s)…`);
+
+    if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
+      throw new Error("Timed out waiting for extraction to complete.");
+    }
+
+    await sleep(POLL_INTERVAL_MS);
+
+    const statusRes = await fetch("/api/analyze-status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        run_id: startData.run_id,
+        uncached_urls: startData.uncached_urls,
+        input_metadata: inputMeta,
+      }),
+    });
+
+    const pollData = await statusRes.json();
+    if (statusRes.status === 401) {
+      applyAuthGate(null);
+      return { abortedAuth: true };
+    }
+    if (!statusRes.ok) {
+      throw new Error(pollData.detail || "Failed while checking extraction status.");
+    }
+
+    if (pollData.status === "SUCCEEDED") {
+      updateQuotaUI(pollData);
+      return mergeOrderedResults(startData, pollData);
+    }
+  }
+}
+
 async function handleAnalyze(event) {
   event.preventDefault();
   clearError();
@@ -837,98 +909,59 @@ async function handleAnalyze(event) {
   }
 
   state.inputMetaByUrl = inputMeta;
+  const batchSize = Math.max(1, Math.min(Number(state.health?.max_urls_per_run) || 25, 50));
+  const chunks = [];
+  for (let i = 0; i < urls.length; i += batchSize) {
+    chunks.push(urls.slice(i, i + batchSize));
+  }
+
   setLoading(true, "Checking cache…");
 
   const skeletonTimer = setTimeout(() => {
     if (state.isAnalyzing) el.skeletonLoader.classList.remove("hidden");
   }, 320);
 
+  const combined = {
+    profiles: [],
+    flattened_profiles: [],
+    cached_count: 0,
+    scraped_count: 0,
+    missing_urls: [],
+    cached_profiles_count: state.health?.cached_profiles_count,
+  };
+
   try {
-    const startRes = await fetch("/api/analyze-start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        urls,
-        input_metadata: inputMeta,
-        bypass_cache: el.bypassCache.checked,
-      }),
-    });
+    for (let i = 0; i < chunks.length; i += 1) {
+      const label = chunks.length > 1 ? `Batch ${i + 1}/${chunks.length} · ` : "";
+      const batchResult = await runSingleBatch(chunks[i], inputMeta, label);
+      if (batchResult?.abortedAuth) return;
 
-    const startData = await startRes.json();
-    if (startRes.status === 401) {
-      applyAuthGate(null);
-      return;
-    }
-    if (!startRes.ok) {
-      if (startRes.status === 429) {
-        await fetchHealthQuietly();
-      }
-      throw new Error(startData.detail || "Failed to start extraction.");
-    }
-
-    updateQuotaUI(startData);
-
-    if (!startData.run_id) {
-      renderResults(
-        mergeOrderedResults(startData, {
-          scraped_profiles: [],
-          flattened_scraped_profiles: [],
-          missing_urls: [],
-        })
-      );
-      showToast("Loaded from cache");
-      return;
-    }
-
-    if ((startData.cached_profiles || []).length > 0) {
-      renderResults(
-        mergeOrderedResults(startData, {
-          scraped_profiles: [],
-          flattened_scraped_profiles: [],
-          missing_urls: [],
-        })
-      );
-    }
-
-    const startedAt = Date.now();
-    while (true) {
-      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-      setLoading(true, `Extracting (${elapsedSec}s)…`);
-
-      if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
-        throw new Error("Timed out waiting for extraction to complete.");
+      combined.profiles.push(...(batchResult.profiles || []));
+      combined.flattened_profiles.push(...(batchResult.flattened_profiles || []));
+      combined.cached_count += batchResult.cached_count || 0;
+      combined.scraped_count += batchResult.scraped_count || 0;
+      combined.missing_urls.push(...(batchResult.missing_urls || []));
+      if (typeof batchResult.cached_profiles_count === "number") {
+        combined.cached_profiles_count = batchResult.cached_profiles_count;
       }
 
-      await sleep(POLL_INTERVAL_MS);
-
-      const statusRes = await fetch("/api/analyze-status", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          run_id: startData.run_id,
-          uncached_urls: startData.uncached_urls,
-          input_metadata: inputMeta,
-        }),
-      });
-
-      const pollData = await statusRes.json();
-      if (statusRes.status === 401) {
-        applyAuthGate(null);
-        return;
-      }
-      if (!statusRes.ok) {
-        throw new Error(pollData.detail || "Failed while checking extraction status.");
-      }
-
-      if (pollData.status === "SUCCEEDED") {
-        updateQuotaUI(pollData);
-        renderResults(mergeOrderedResults(startData, pollData));
-        showToast("Profiles extracted");
-        break;
+      if (combined.profiles.length > 0) {
+        renderResults(combined);
       }
     }
+
+    showToast(
+      combined.scraped_count > 0
+        ? `Extracted ${combined.profiles.length} profile(s)`
+        : "Loaded from cache"
+    );
   } catch (err) {
-    showError(err.message);
+    if (combined.profiles.length > 0) {
+      renderResults(combined);
+      showError(`${err.message} (${combined.profiles.length} completed profile(s) kept below.)`);
+    } else {
+      showError(err.message);
+    }
   } finally {
     clearTimeout(skeletonTimer);
     el.skeletonLoader.classList.add("hidden");
