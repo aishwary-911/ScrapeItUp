@@ -53,6 +53,7 @@ export async function handler(event) {
       settings,
       store,
       bypassCache: Boolean(body.bypass_cache),
+      enrichCompany: Boolean(body.enrich_company),
     });
 
     result.flattened_cached_profiles = result.cached_profiles.map((p, i) =>

@@ -141,25 +141,34 @@
           </div>
 
           <form id="analyze-form" class="form-stack" novalidate>
-            <!-- Mode 1: Classic Manual Input (Email + Profile URL pairs) -->
+            <!-- Mode 1: Classic Manual Paragraph Input (Emails + LinkedIn URLs) -->
             <div id="panel-manual" class="input-panel" role="tabpanel" aria-labelledby="tab-manual-btn">
               <div class="label-row mb-8">
-                <span class="panel-label">Profiles to extract</span>
+                <label for="manual-paragraph-input" class="panel-label">Paste emails and LinkedIn profile URLs</label>
                 <div class="head-actions">
                   <span id="url-count-hint" class="muted tabular" aria-live="polite">0 profile URLs ready</span>
                   <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load sample</button>
+                  <button type="button" id="clear-manual-btn" class="btn btn-ghost btn-sm hidden">Clear</button>
                 </div>
               </div>
 
-              <div class="manual-rows-header" aria-hidden="true">
-                <span>Email address</span>
-                <span>LinkedIn profile URL</span>
-                <span></span>
-              </div>
-              <div id="manual-rows-container" class="manual-rows"></div>
+              <textarea
+                id="manual-paragraph-input"
+                rows="6"
+                placeholder="Paste a paragraph, comma/tab rows, or one entry per line — emails and LinkedIn profile URLs are paired automatically:&#10;katie.olsen@nfiindustries.com — https://www.linkedin.com/in/katiedolaraolsen&#10;Reach Satya at satya@microsoft.com (https://www.linkedin.com/in/satyanadella)"
+              ></textarea>
 
-              <div class="mt-10">
-                <button type="button" id="add-row-btn" class="btn btn-ghost btn-sm">+ Add row</button>
+              <div id="manual-preview-wrap" class="table-wrap mt-10 hidden">
+                <table>
+                  <thead>
+                    <tr>
+                      <th class="num">#</th>
+                      <th>Detected Email</th>
+                      <th>LinkedIn URL</th>
+                    </tr>
+                  </thead>
+                  <tbody id="manual-preview-tbody"></tbody>
+                </table>
               </div>
             </div>
 
@@ -201,6 +210,14 @@
             </div>
 
             <div class="options-grid">
+              <label class="option-card">
+                <input type="checkbox" id="enrich-company" />
+                <span>
+                  <strong>Enrich company (Employees &amp; Industry)</strong>
+                  <small>Fetches company size &amp; industry (cached 30 days per company)</small>
+                </span>
+              </label>
+
               <label class="option-card">
                 <input type="checkbox" id="bypass-cache" />
                 <span>

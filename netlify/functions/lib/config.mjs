@@ -36,6 +36,9 @@ export function getSettings() {
     brightDataDatasetId: (
       process.env.BRIGHTDATA_DATASET_ID || "gd_l1viktl72bvl7bjuj0"
     ).trim(),
+    brightDataCompanyDatasetId: (
+      process.env.BRIGHTDATA_COMPANY_DATASET_ID || "gd_l1vikfnt1wgvvqz95w"
+    ).trim(),
     defaultKeyMonthlyLimit:
       Number.isFinite(defaultLimitRaw) && defaultLimitRaw >= 1 ? defaultLimitRaw : 5000,
     supabaseUrl: (process.env.SUPABASE_URL || "").trim(),

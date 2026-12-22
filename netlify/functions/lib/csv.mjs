@@ -90,7 +90,22 @@ function asCleanText(val) {
   }
   if (typeof val === "object") {
     return asCleanText(
-      firstPresent(val, "email", "address", "name", "value", "text", "companyName", "title")
+      firstPresent(
+        val,
+        "email",
+        "address",
+        "name",
+        "value",
+        "text",
+        "companyName",
+        "company_name",
+        "job_title",
+        "jobTitle",
+        "title",
+        "position",
+        "role",
+        "subtitle"
+      )
     );
   }
   return String(val).trim();
@@ -182,14 +197,22 @@ function formatExperience(currentPos, item) {
   if (start) return `${start} - Present`;
 
   const direct = asCleanText(
-    firstPresent(currentPos, "duration", "duration_short", "dateRange", "dates") ||
+    firstPresent(
+      currentPos,
+      "duration",
+      "duration_short",
+      "date_range",
+      "dateRange",
+      "dates"
+    ) ||
       firstPresent(item, "experienceText", "currentRoleDuration")
   );
   return direct || "---";
 }
 
-function formatEmployees(item, companyObj, currentPos) {
+function formatEmployees(item, companyObj, currentPos, enrichedCompany = {}) {
   const rawRange =
+    firstPresent(enrichedCompany, "company_size", "employeeCountRange", "employees") ||
     firstPresent(companyObj, "employeeCountRange", "staffCountRange", "employees", "company_size", "companySize", "size") ||
     firstPresent(item, "company_size", "companySize", "employeeCountRange", "employees", "companyEmployees") ||
     firstPresent(currentPos, "company_size", "companySize", "employees");
@@ -203,12 +226,15 @@ function formatEmployees(item, companyObj, currentPos) {
   }
 
   const count =
+    firstPresent(enrichedCompany, "employees_in_linkedin", "employee_count", "staffCount") ??
     firstPresent(companyObj, "staffCount", "employee_count", "employeeCount", "employees_in_linkedin") ??
     firstPresent(item, "company_employee_count", "companyEmployeeCount", "companyStaffCount");
 
-  const text = asCleanText(rawRange);
+  const text = asCleanText(rawRange)
+    .replace(/\bemployees?\b/gi, "")
+    .trim();
   if (text) {
-    // Normalize ranges like "5001-10000" -> "5001 - 10000", "10001+" -> "10001 -"
+    // Normalize ranges like "5,001-10,000" -> "5001 - 10000", "10,001+" -> "10001 -"
     const plusMatch = /^(\d[\d,]*)\s*\+$/.exec(text);
     if (plusMatch) return `${plusMatch[1].replaceAll(",", "")} -`;
     const dashMatch = /^(\d[\d,]*)\s*[-–]\s*(\d[\d,]*)$/.exec(text);
@@ -333,17 +359,48 @@ function formatExperienceLocation(item, currentPos) {
 }
 
 function pickCurrentPosition(item) {
-  const list = item?.experience || item?.experiences || item?.positions;
+  const list =
+    (Array.isArray(item?.experience) && item.experience.length > 0 ? item.experience : null) ||
+    (Array.isArray(item?.experiences) && item.experiences.length > 0 ? item.experiences : null) ||
+    (Array.isArray(item?.positions) && item.positions.length > 0 ? item.positions : null) ||
+    (Array.isArray(item?.position) && item.position.length > 0 ? item.position : null);
+
   if (!Array.isArray(list) || list.length === 0) return {};
-  const active = list.find(
-    (p) =>
-      p &&
-      typeof p === "object" &&
-      (p.current ||
-        p.isCurrent ||
-        /^present$|^current$/i.test(String(p.end_date || p.endDate || "")))
-  );
-  return active || (typeof list[0] === "object" ? list[0] : {});
+  const activeOuter =
+    list.find(
+      (p) =>
+        p &&
+        typeof p === "object" &&
+        (p.current ||
+          p.isCurrent ||
+          p.is_current ||
+          /^present$|^current$/i.test(String(p.end_date || p.endDate || "")))
+    ) || (typeof list[0] === "object" ? list[0] : {});
+
+  // LinkedIn groups multiple roles at one company into `outer.positions[]`
+  if (Array.isArray(activeOuter?.positions) && activeOuter.positions.length > 0) {
+    const innerActive =
+      activeOuter.positions.find(
+        (p) =>
+          p &&
+          typeof p === "object" &&
+          (p.current ||
+            p.isCurrent ||
+            p.is_current ||
+            /^present$|^current$/i.test(String(p.end_date || p.endDate || "")))
+      ) || activeOuter.positions[0];
+
+    return {
+      ...activeOuter,
+      ...(typeof innerActive === "object" ? innerActive : {}),
+      duration:
+        innerActive?.duration ||
+        innerActive?.duration_short ||
+        activeOuter?.duration ||
+        activeOuter?.duration_short,
+    };
+  }
+  return activeOuter || {};
 }
 
 export function flattenProfile(
@@ -361,6 +418,8 @@ export function flattenProfile(
     (src.company && typeof src.company === "object" ? src.company : null) ||
     (src.companyDetails && typeof src.companyDetails === "object" ? src.companyDetails : null) ||
     {};
+  const enrichedCompany =
+    src._company && typeof src._company === "object" ? src._company : {};
 
   const uploadedEmail = asCleanText(meta.email);
   const uploadedFirst = asCleanText(meta.firstName);
@@ -385,7 +444,8 @@ export function flattenProfile(
     asCleanText(firstPresent(src, "email", "emails", "contactEmail", "workEmail"));
 
   const currentCompany = asCleanText(
-    firstPresent(src, "current_company_name", "companyName", "currentCompanyName", "company_name") ||
+    firstPresent(enrichedCompany, "name") ||
+      firstPresent(src, "current_company_name", "companyName", "currentCompanyName", "company_name") ||
       firstPresent(companyObj, "name", "companyName", "company_name") ||
       firstPresent(currentPos, "company_name", "companyName", "company", "organization") ||
       (typeof src.company === "string" ? src.company : "")
@@ -400,21 +460,23 @@ export function flattenProfile(
     ) || fallbackUrl;
 
   const designation = asCleanText(
-    firstPresent(companyObj, "title", "position") ||
-      firstPresent(currentPos, "title", "position", "jobTitle") ||
-      firstPresent(src, "position", "jobTitle", "designation", "title")
+    firstPresent(companyObj, "title", "position", "job_title") ||
+      firstPresent(currentPos, "title", "job_title", "jobTitle", "position", "role") ||
+      firstPresent(src, "position", "job_title", "jobTitle", "designation", "title", "subtitle", "occupation")
   );
 
-  const employees = formatEmployees(src, companyObj, currentPos);
+  const employees = formatEmployees(src, companyObj, currentPos, enrichedCompany);
   const experience = hasData ? formatExperience(currentPos, src) : "---";
   const employmentType = asCleanText(
     firstPresent(currentPos, "employment_type", "employmentType", "type") ||
+      firstPresent(companyObj, "employment_type", "employmentType") ||
       firstPresent(src, "employment_type", "employmentType")
   );
 
   const industry = asCleanText(
-    firstPresent(src, "industry", "company_industry", "companyIndustry") ||
-      firstPresent(companyObj, "industry", "industries")
+    firstPresent(enrichedCompany, "industries", "industry") ||
+      firstPresent(src, "industry", "company_industry", "companyIndustry") ||
+      firstPresent(companyObj, "industries", "industry")
   );
 
   const location = asCleanText(
@@ -429,7 +491,10 @@ export function flattenProfile(
       firstPresent(currentPos, "location")
   );
 
-  const headline = asCleanText(firstPresent(src, "headline", "position", "occupation"));
+  const headline = asCleanText(
+    firstPresent(src, "headline", "subtitle", "position", "occupation") ||
+      (designation && currentCompany ? `${designation} at ${currentCompany}` : designation)
+  );
   const scrappedAt = formatScrappedAt(fetchedAt || src.fetched_at || src.scrappedAt);
   const scrapStatus = computeScrapStatus(uploadedCompany, currentCompany, hasData);
   const experienceLocation = hasData ? formatExperienceLocation(src, currentPos) : "";

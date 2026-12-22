@@ -32,6 +32,64 @@ function matchItemUrl(item, uncachedEntries) {
   return null;
 }
 
+export function normalizeCompanyUrl(rawUrl) {
+  const cleaned = String(rawUrl || "").trim();
+  if (!cleaned) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    const parsed = new URL(withScheme);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    if (host !== "linkedin.com" && !host.endsWith(".linkedin.com")) return null;
+    const match = /^\/company\/([^/?#]+)/i.exec(parsed.pathname);
+    if (!match) return null;
+    const slug = decodeURIComponent(match[1]).trim().toLowerCase();
+    if (!slug || /[\s<>"'`]/.test(slug)) return null;
+    return {
+      normalizedUrl: `https://www.linkedin.com/company/${encodeURIComponent(slug)}`,
+      slug,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function extractCompanyTargetFromProfile(rawProfile) {
+  if (!rawProfile || typeof rawProfile !== "object") return null;
+  const currentComp =
+    rawProfile.current_company && typeof rawProfile.current_company === "object"
+      ? rawProfile.current_company
+      : {};
+  const firstExp =
+    Array.isArray(rawProfile.experience) && rawProfile.experience[0]
+      ? rawProfile.experience[0]
+      : {};
+
+  const urlCandidates = [
+    currentComp.link,
+    currentComp.url,
+    rawProfile.current_company_url,
+    firstExp.url,
+    firstExp.company_url,
+  ];
+  for (const candidate of urlCandidates) {
+    const norm = normalizeCompanyUrl(candidate);
+    if (norm) return norm;
+  }
+
+  const slugId =
+    currentComp.company_id ||
+    rawProfile.current_company_company_id ||
+    firstExp.company_id ||
+    "";
+  if (slugId && typeof slugId === "string" && !/[\s/?#<>]/.test(slugId)) {
+    return {
+      normalizedUrl: `https://www.linkedin.com/company/${encodeURIComponent(slugId.trim().toLowerCase())}`,
+      slug: slugId.trim().toLowerCase(),
+    };
+  }
+  return null;
+}
+
 function parseSnapshotBody(rawText) {
   const trimmed = String(rawText || "").trim();
   if (!trimmed) return [];
@@ -41,7 +99,6 @@ function parseSnapshotBody(rawText) {
     if (parsed && typeof parsed === "object") return [parsed];
     return [];
   } catch {
-    // Bright Data sometimes returns NDJSON (one JSON object per line)
     const items = [];
     for (const line of trimmed.split(/\r?\n/)) {
       const clean = line.trim();
@@ -165,77 +222,17 @@ export async function buildQuotaContext(store, userRole) {
   return ctx;
 }
 
-/**
- * Step 1 (Netlify-safe async trigger): check cache, enforce monthly key limit, trigger Bright Data snapshot.
- */
-export async function startAnalysis({
-  rawUrls,
-  userId,
-  userRole = "user",
+async function triggerBrightDataSnapshot({
+  urls,
+  datasetId,
+  activeKeyRow,
+  userRole,
   settings,
-  store,
-  bypassCache = false,
-  fetchImpl = fetch,
+  fetchImpl,
 }) {
   const isAdmin = userRole === "admin";
-  const entries = normalizeUrlList(rawUrls);
-  if (entries.length > settings.maxUrlsPerRun) {
-    throw new HttpError(
-      400,
-      `Maximum ${settings.maxUrlsPerRun} profiles per extraction batch.`
-    );
-  }
-
-  const cachedProfiles = [];
-  const uncachedEntries = [];
-
-  for (const entry of entries) {
-    if (!bypassCache) {
-      const cached = await store.getCachedProfile(entry.normalizedUrl, settings.cacheTtlDays);
-      if (cached) {
-        await store.linkUserProfile(userId, entry.normalizedUrl);
-        cachedProfiles.push({
-          normalized_url: entry.normalizedUrl,
-          slug: entry.slug,
-          source: "cache",
-          fetched_at: cached.fetched_at,
-          data: cached.data,
-        });
-        continue;
-      }
-    }
-    uncachedEntries.push(entry);
-  }
-
-  const orderedUrls = entries.map((e) => e.normalizedUrl);
-
-  // All requested URLs served from cache — zero upstream API calls or quota consumed.
-  if (uncachedEntries.length === 0) {
-    const quota = await buildQuotaContext(store, userRole);
-    return {
-      run_id: null,
-      status: "SUCCEEDED",
-      ordered_urls: orderedUrls,
-      cached_profiles: cachedProfiles,
-      uncached_urls: [],
-      cached_profiles_count: await store.countUserProfiles(userId),
-      ...quota,
-    };
-  }
-
-  const activeKeyRow = await store.getActiveApiKey();
-  if (!activeKeyRow) {
-    throw sanitizeRoleError(
-      isAdmin,
-      "No active Bright Data API key is configured. Add and activate a key in API Keys.",
-      "Extraction service is temporarily unavailable. Please contact your administrator.",
-      503
-    );
-  }
-
   const keyInfo = formatApiKeyPublic(activeKeyRow);
 
-  // Hard-block when monthly cap is reached or this batch would exceed it.
   if (keyInfo.limit_reached) {
     throw sanitizeRoleError(
       isAdmin,
@@ -246,10 +243,10 @@ export async function startAnalysis({
     );
   }
 
-  if (keyInfo.total_used + uncachedEntries.length > keyInfo.monthly_limit) {
+  if (keyInfo.total_used + urls.length > keyInfo.monthly_limit) {
     throw sanitizeRoleError(
       isAdmin,
-      `Active key "${keyInfo.name}" has only ${keyInfo.remaining} profile(s) remaining this month (${keyInfo.total_used}/${keyInfo.monthly_limit}), but this batch needs ${uncachedEntries.length}. Reduce batch size or switch to another key.`,
+      `Active key "${keyInfo.name}" has only ${keyInfo.remaining} profile(s) remaining this month (${keyInfo.total_used}/${keyInfo.monthly_limit}), but this batch needs ${urls.length}. Reduce batch size or switch to another key.`,
       "This batch exceeds the remaining monthly extraction allowance. Please try fewer URLs or contact your administrator.",
       429,
       { limit_reached: keyInfo.remaining === 0 }
@@ -257,7 +254,6 @@ export async function startAnalysis({
   }
 
   const apiKey = decryptSecret(activeKeyRow.key_ciphertext, settings);
-  const datasetId = settings.brightDataDatasetId || "gd_l1viktl72bvl7bjuj0";
 
   let res;
   try {
@@ -269,7 +265,7 @@ export async function startAnalysis({
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(uncachedEntries.map((e) => ({ url: e.normalizedUrl }))),
+        body: JSON.stringify(urls.map((u) => ({ url: u }))),
       }
     );
   } catch {
@@ -333,7 +329,166 @@ export async function startAnalysis({
     );
   }
 
+  return snapshotId;
+}
+
+/**
+ * Attach already-cached company records onto profiles and collect any uncached company URLs.
+ */
+async function resolveCompaniesFromCache(profiles, store, settings) {
+  const uncachedCompanyUrls = new Set();
+  for (const profile of profiles) {
+    if (profile.data?._company) continue;
+    const target = extractCompanyTargetFromProfile(profile.data);
+    if (!target) continue;
+    const cachedCompany = await store.getCachedProfile(target.normalizedUrl, settings.cacheTtlDays);
+    if (cachedCompany) {
+      profile.data = { ...profile.data, _company: cachedCompany.data };
+    } else {
+      uncachedCompanyUrls.add(target.normalizedUrl);
+    }
+  }
+  return [...uncachedCompanyUrls];
+}
+
+async function tryStartCompanyEnrichment({
+  profiles,
+  userId,
+  userRole,
+  settings,
+  store,
+  fetchImpl,
+}) {
+  const uncachedCompanyUrls = await resolveCompaniesFromCache(profiles, store, settings);
+  if (uncachedCompanyUrls.length === 0) {
+    return { companyRunId: null, companyUrls: [] };
+  }
+
+  const activeKeyRow = await store.getActiveApiKey();
+  if (!activeKeyRow) {
+    return { companyRunId: null, companyUrls: [] };
+  }
+
+  // Respect monthly quota strictly; if batch wouldn't fit, gracefully skip company enrichment rather than failing person data.
+  const pub = formatApiKeyPublic(activeKeyRow);
+  if (pub.limit_reached || pub.total_used + uncachedCompanyUrls.length > pub.monthly_limit) {
+    return { companyRunId: null, companyUrls: [] };
+  }
+
+  const companyDatasetId = settings.brightDataCompanyDatasetId || "gd_l1vikfnt1wgvvqz95w";
+  const snapshotId = await triggerBrightDataSnapshot({
+    urls: uncachedCompanyUrls,
+    datasetId: companyDatasetId,
+    activeKeyRow,
+    userRole,
+    settings,
+    fetchImpl,
+  });
+
+  await store.createScrapeJob({
+    snapshotId,
+    userId,
+    apiKeyId: activeKeyRow.id,
+    uncachedUrls: uncachedCompanyUrls,
+  });
+
+  return { companyRunId: snapshotId, companyUrls: uncachedCompanyUrls };
+}
+
+/**
+ * Step 1 (Netlify-safe async trigger): check cache, enforce monthly key limit, trigger Bright Data snapshot.
+ */
+export async function startAnalysis({
+  rawUrls,
+  userId,
+  userRole = "user",
+  settings,
+  store,
+  bypassCache = false,
+  enrichCompany = false,
+  fetchImpl = fetch,
+}) {
+  const isAdmin = userRole === "admin";
+  const entries = normalizeUrlList(rawUrls);
+  if (entries.length > settings.maxUrlsPerRun) {
+    throw new HttpError(
+      400,
+      `Maximum ${settings.maxUrlsPerRun} profiles per extraction batch.`
+    );
+  }
+
+  const cachedProfiles = [];
+  const uncachedEntries = [];
+
+  for (const entry of entries) {
+    if (!bypassCache) {
+      const cached = await store.getCachedProfile(entry.normalizedUrl, settings.cacheTtlDays);
+      if (cached) {
+        await store.linkUserProfile(userId, entry.normalizedUrl);
+        cachedProfiles.push({
+          normalized_url: entry.normalizedUrl,
+          slug: entry.slug,
+          source: "cache",
+          fetched_at: cached.fetched_at,
+          data: cached.data,
+        });
+        continue;
+      }
+    }
+    uncachedEntries.push(entry);
+  }
+
+  const orderedUrls = entries.map((e) => e.normalizedUrl);
+
+  // All requested URLs served from cache — zero upstream API calls unless enrichCompany needs uncached company pages.
+  if (uncachedEntries.length === 0) {
+    let companyRun = { companyRunId: null, companyUrls: [] };
+    if (enrichCompany && cachedProfiles.length > 0) {
+      companyRun = await tryStartCompanyEnrichment({
+        profiles: cachedProfiles,
+        userId,
+        userRole,
+        settings,
+        store,
+        fetchImpl,
+      });
+    }
+
+    const quota = await buildQuotaContext(store, userRole);
+    return {
+      run_id: null,
+      company_run_id: companyRun.companyRunId,
+      company_urls: companyRun.companyUrls,
+      status: companyRun.companyRunId ? "COMPANY_RUNNING" : "SUCCEEDED",
+      ordered_urls: orderedUrls,
+      cached_profiles: cachedProfiles,
+      uncached_urls: [],
+      cached_profiles_count: await store.countUserProfiles(userId),
+      ...quota,
+    };
+  }
+
+  const activeKeyRow = await store.getActiveApiKey();
+  if (!activeKeyRow) {
+    throw sanitizeRoleError(
+      isAdmin,
+      "No active Bright Data API key is configured. Add and activate a key in API Keys.",
+      "Extraction service is temporarily unavailable. Please contact your administrator.",
+      503
+    );
+  }
+
+  const datasetId = settings.brightDataDatasetId || "gd_l1viktl72bvl7bjuj0";
   const uncachedUrls = uncachedEntries.map((e) => e.normalizedUrl);
+  const snapshotId = await triggerBrightDataSnapshot({
+    urls: uncachedUrls,
+    datasetId,
+    activeKeyRow,
+    userRole,
+    settings,
+    fetchImpl,
+  });
+
   await store.createScrapeJob({
     snapshotId,
     userId,
@@ -354,8 +509,7 @@ export async function startAnalysis({
 }
 
 /**
- * Step 2 (poll progress): checks Bright Data snapshot status; when ready, downloads JSON,
- * stores in cache, links to user, and atomically records usage ONCE on the triggering key.
+ * Step 2 (poll progress): checks Bright Data snapshot status for either People ("person") or Company ("company").
  */
 export async function pollAnalysisStatus({
   runId,
@@ -364,6 +518,8 @@ export async function pollAnalysisStatus({
   userRole = "user",
   settings,
   store,
+  mode = "person",
+  enrichCompany = false,
   fetchImpl = fetch,
 }) {
   const isAdmin = userRole === "admin";
@@ -380,7 +536,6 @@ export async function pollAnalysisStatus({
     throw new HttpError(403, "Forbidden: you cannot access another user's extraction job.");
   }
 
-  // Always poll with the exact key that started the snapshot (even if Admin switched keys mid-run).
   const keyRow =
     (job.api_key_id ? await store.getApiKeyById(job.api_key_id) : null) ||
     (await store.getActiveApiKey());
@@ -439,14 +594,13 @@ export async function pollAnalysisStatus({
   if (status !== "ready") {
     return {
       run_id: snapshotId,
-      status: "RUNNING",
+      status: mode === "company" ? "COMPANY_RUNNING" : "RUNNING",
       scraped_profiles: [],
       missing_urls: [],
       cached_profiles_count: await store.countUserProfiles(userId),
     };
   }
 
-  // Snapshot is ready — download JSON results
   let snapRes;
   try {
     snapRes = await fetchImpl(
@@ -482,6 +636,54 @@ export async function pollAnalysisStatus({
     Array.isArray(job.uncached_urls) && job.uncached_urls.length > 0
       ? job.uncached_urls
       : uncachedUrls;
+
+  // -------- Company enrichment completion --------
+  if (mode === "company") {
+    const companyEntries = effectiveUrls
+      .map((u) => normalizeCompanyUrl(u))
+      .filter(Boolean);
+    const enrichedCompanies = {};
+    let billableCount = 0;
+
+    for (const item of rawItems) {
+      if (!item || typeof item !== "object" || item.error_code) continue;
+      const candUrls = [item?.input?.url, item?.input_url, item?.url];
+      let matched = null;
+      for (const c of candUrls) {
+        matched = normalizeCompanyUrl(c);
+        if (matched) break;
+      }
+      if (!matched && item.id) {
+        matched = companyEntries.find((e) => e.slug === String(item.id).toLowerCase()) || null;
+      }
+      if (!matched && companyEntries.length === 1) {
+        matched = companyEntries[0];
+      }
+      if (!matched) continue;
+
+      billableCount += 1;
+      await store.upsertProfile(matched.normalizedUrl, matched.slug, item);
+      enrichedCompanies[matched.normalizedUrl] = item;
+    }
+
+    const newlyRecorded = await store.markScrapeJobUsageRecorded(snapshotId);
+    if (newlyRecorded && billableCount > 0 && job.api_key_id) {
+      await store.incrementApiKeyUsage(job.api_key_id, billableCount);
+    }
+
+    const quota = await buildQuotaContext(store, userRole);
+    return {
+      run_id: snapshotId,
+      status: "SUCCEEDED",
+      enriched_companies: enrichedCompanies,
+      scraped_profiles: [],
+      missing_urls: [],
+      cached_profiles_count: await store.countUserProfiles(userId),
+      ...quota,
+    };
+  }
+
+  // -------- People profiles completion --------
   const uncachedEntries = effectiveUrls.map((u) => normalizeLinkedinUrl(u));
   const matchedByUrl = new Map();
 
@@ -493,7 +695,6 @@ export async function pollAnalysisStatus({
     }
   }
 
-  // Fallback for single-URL runs if upstream omits URL metadata
   if (uncachedEntries.length === 1 && matchedByUrl.size === 0 && rawItems.length > 0) {
     matchedByUrl.set(uncachedEntries[0].normalizedUrl, rawItems[0]);
   }
@@ -525,16 +726,29 @@ export async function pollAnalysisStatus({
     }
   }
 
-  // Record usage ONCE per snapshot against the exact triggering key
   const newlyRecorded = await store.markScrapeJobUsageRecorded(snapshotId);
   if (newlyRecorded && billableCount > 0 && job.api_key_id) {
     await store.incrementApiKeyUsage(job.api_key_id, billableCount);
   }
 
+  let companyRun = { companyRunId: null, companyUrls: [] };
+  if (enrichCompany && scrapedProfiles.length > 0) {
+    companyRun = await tryStartCompanyEnrichment({
+      profiles: scrapedProfiles,
+      userId,
+      userRole,
+      settings,
+      store,
+      fetchImpl,
+    });
+  }
+
   const quota = await buildQuotaContext(store, userRole);
   return {
     run_id: snapshotId,
-    status: "SUCCEEDED",
+    company_run_id: companyRun.companyRunId,
+    company_urls: companyRun.companyUrls,
+    status: companyRun.companyRunId ? "COMPANY_RUNNING" : "SUCCEEDED",
     scraped_profiles: scrapedProfiles,
     missing_urls: missingUrls,
     cached_profiles_count: await store.countUserProfiles(userId),

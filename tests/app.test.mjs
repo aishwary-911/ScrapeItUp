@@ -630,6 +630,46 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   assert.equal(csvRes.statusCode, 200);
   assert.ok(csvRes.body.startsWith("\uFEFF"));
 
+  // Verify nested grouped experience[0].positions[] + _company enrichment mapping
+  const groupedProfile = {
+    name: "Katie Dolara Olsen",
+    first_name: "Katie",
+    last_name: "Dolara Olsen",
+    city: "Greater Chicago Area",
+    country_code: "US",
+    current_company: { name: "PwC", company_id: "pwc", link: "https://www.linkedin.com/company/pwc" },
+    experience: [
+      {
+        company: "PwC",
+        duration: "5 yrs",
+        positions: [
+          {
+            title: "Senior Manager",
+            start_date: "2023-07",
+            end_date: "Present",
+            employment_type: "Full-time",
+          },
+        ],
+      },
+    ],
+    _company: {
+      name: "PwC",
+      company_size: "10,001+ employees",
+      industries: "Accounting",
+    },
+  };
+  const flatGrouped = flattenProfile(groupedProfile, "https://www.linkedin.com/in/katiedolaraolsen", {
+    sNo: 1,
+    meta: { email: "katie.olsen@nfiindustries.com" },
+  });
+  assert.equal(flatGrouped["Designation"], "Senior Manager");
+  assert.equal(flatGrouped["Current Company"], "PwC");
+  assert.equal(flatGrouped["Employees"], "10001 -");
+  assert.equal(flatGrouped["Experience"], "July 2023 - Present");
+  assert.equal(flatGrouped["Employment Type"], "Full-time");
+  assert.equal(flatGrouped["Industry"], "Accounting");
+  assert.equal(flatGrouped["Headline"], "Senior Manager at PwC");
+
   // Confirm create-user CLI --sql generator works
   const sqlOut = execFileSync(
     "node",

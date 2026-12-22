@@ -10,8 +10,7 @@ const state = {
   user: null,
   activeView: "workbench", // "workbench" | "admin-keys"
   inputMode: "manual", // "manual" | "upload"
-  manualRows: [{ id: 1, email: "", url: "" }],
-  nextRowId: 2,
+  manualEntries: [], // [{ url, email, firstName, lastName, company }]
   uploadedRows: [], // [{ url, email, firstName, lastName, company }]
   uploadedFileName: "",
   inputMetaByUrl: {},
@@ -57,8 +56,10 @@ const el = {
   tabUploadBtn: document.getElementById("tab-upload-btn"),
   panelManual: document.getElementById("panel-manual"),
   panelUpload: document.getElementById("panel-upload"),
-  manualRowsContainer: document.getElementById("manual-rows-container"),
-  addRowBtn: document.getElementById("add-row-btn"),
+  manualParagraphInput: document.getElementById("manual-paragraph-input"),
+  clearManualBtn: document.getElementById("clear-manual-btn"),
+  manualPreviewWrap: document.getElementById("manual-preview-wrap"),
+  manualPreviewTbody: document.getElementById("manual-preview-tbody"),
   sampleBtn: document.getElementById("sample-btn"),
   urlCountHint: document.getElementById("url-count-hint"),
 
@@ -73,6 +74,7 @@ const el = {
   uploadPreviewTbody: document.getElementById("upload-preview-tbody"),
 
   // Analyze
+  enrichCompany: document.getElementById("enrich-company"),
   bypassCache: document.getElementById("bypass-cache"),
   analyzeForm: document.getElementById("analyze-form"),
   analyzeBtn: document.getElementById("analyze-btn"),
@@ -431,7 +433,7 @@ async function handleLogout() {
 }
 
 /* ============================================================
-   Input Modes: Manual Multi-Row & XLSX/CSV Upload
+   Input Modes: Smart Paragraph Paste & XLSX/CSV Upload
    ============================================================ */
 function setInputMode(mode) {
   state.inputMode = mode === "upload" ? "upload" : "manual";
@@ -446,77 +448,108 @@ function setInputMode(mode) {
   updateStepper();
 }
 
-function getManualValidEntries() {
-  const seen = new Set();
+const EMAIL_TOKEN_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const LINKEDIN_TOKEN_RE = /(?:https?:\/\/)?(?:[\w-]+\.)?linkedin\.com\/in\/[^/?#\s,"';<>()[\]]+(?:\/[^\s,"';<>()[\]]*)?/gi;
+
+/**
+ * Extracts LinkedIn profile URLs and pairs each with the nearest unused email in a line or paragraph.
+ */
+function parseParagraphInputs(rawText) {
+  const text = String(rawText || "");
+  if (!text.trim()) return [];
+
+  const tokens = [];
+  for (const m of text.matchAll(LINKEDIN_TOKEN_RE)) {
+    const norm = normalizeUrlClient(m[0]);
+    if (norm) {
+      tokens.push({ type: "url", value: norm, start: m.index, end: m.index + m[0].length });
+    }
+  }
+  for (const m of text.matchAll(EMAIL_TOKEN_RE)) {
+    tokens.push({ type: "email", value: m[0], start: m.index, end: m.index + m[0].length });
+  }
+  tokens.sort((a, b) => a.start - b.start);
+
+  const urlIndices = tokens
+    .map((t, i) => (t.type === "url" ? i : -1))
+    .filter((i) => i !== -1);
+
+  const usedEmailIdx = new Set();
+  const seenUrls = new Set();
   const entries = [];
-  for (const row of state.manualRows) {
-    const norm = normalizeUrlClient(row.url);
-    if (!norm || seen.has(norm)) continue;
-    seen.add(norm);
+
+  for (let uPos = 0; uPos < urlIndices.length; uPos += 1) {
+    const idx = urlIndices[uPos];
+    const urlTok = tokens[idx];
+    if (seenUrls.has(urlTok.value)) continue;
+    seenUrls.add(urlTok.value);
+
+    const prevBoundary = uPos > 0 ? urlIndices[uPos - 1] : -1;
+    const nextBoundary = uPos + 1 < urlIndices.length ? urlIndices[uPos + 1] : tokens.length;
+
+    let chosenEmail = "";
+    let bestScore = Number.POSITIVE_INFINITY;
+    let bestTokenIdx = -1;
+
+    for (let j = prevBoundary + 1; j < nextBoundary; j += 1) {
+      const cand = tokens[j];
+      if (cand.type !== "email" || usedEmailIdx.has(j)) continue;
+      const sliceBetween =
+        cand.start < urlTok.start
+          ? text.slice(cand.end, urlTok.start)
+          : text.slice(urlTok.end, cand.start);
+      const newlinePenalty = /\r?\n/.test(sliceBetween) ? 100000 : 0;
+      const dist = Math.abs(cand.start - urlTok.start) + newlinePenalty;
+      if (dist < bestScore) {
+        bestScore = dist;
+        chosenEmail = cand.value;
+        bestTokenIdx = j;
+      }
+    }
+
+    if (bestTokenIdx !== -1) usedEmailIdx.add(bestTokenIdx);
     entries.push({
-      url: norm,
-      email: String(row.email || "").trim(),
+      url: urlTok.value,
+      email: chosenEmail,
       firstName: "",
       lastName: "",
       company: "",
     });
   }
+
   return entries;
 }
 
-function updateUrlCountHint() {
-  const validCount = getManualValidEntries().length;
+function renderManualPreview() {
+  state.manualEntries = parseParagraphInputs(el.manualParagraphInput.value);
+  const count = state.manualEntries.length;
   el.urlCountHint.textContent =
-    validCount === 1 ? "1 profile URL ready" : `${validCount} profile URLs ready`;
-  updateStepper();
-}
+    count === 1 ? "1 profile URL ready" : `${count} profile URLs ready`;
+  el.clearManualBtn.classList.toggle("hidden", !el.manualParagraphInput.value.trim());
+  el.manualPreviewWrap.classList.toggle("hidden", count === 0);
+  el.manualPreviewTbody.replaceChildren();
 
-function renderManualRows() {
-  el.manualRowsContainer.replaceChildren();
-  const canRemove = state.manualRows.length > 1;
-
-  for (const row of state.manualRows) {
-    const wrap = document.createElement("div");
-    wrap.className = "manual-row";
-
-    const emailInput = document.createElement("input");
-    emailInput.type = "email";
-    emailInput.placeholder = "person@company.com";
-    emailInput.value = row.email;
-    emailInput.setAttribute("aria-label", "Email address");
-    emailInput.addEventListener("input", () => {
-      row.email = emailInput.value;
-    });
-
-    const urlInput = document.createElement("input");
-    urlInput.type = "text";
-    urlInput.placeholder = "https://www.linkedin.com/in/username";
-    urlInput.value = row.url;
-    urlInput.setAttribute("aria-label", "LinkedIn profile URL");
-    urlInput.addEventListener("input", () => {
-      row.url = urlInput.value;
-      updateUrlCountHint();
-    });
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "row-remove-btn";
-    removeBtn.textContent = "×";
-    removeBtn.disabled = !canRemove;
-    removeBtn.setAttribute("aria-label", "Remove row");
-    removeBtn.addEventListener("click", () => {
-      state.manualRows = state.manualRows.filter((r) => r.id !== row.id);
-      if (state.manualRows.length === 0) {
-        state.manualRows.push({ id: state.nextRowId++, email: "", url: "" });
-      }
-      renderManualRows();
-      updateUrlCountHint();
-    });
-
-    wrap.append(emailInput, urlInput, removeBtn);
-    el.manualRowsContainer.appendChild(wrap);
+  const limit = Math.min(count, 25);
+  for (let i = 0; i < limit; i += 1) {
+    const entry = state.manualEntries[i];
+    const tr = document.createElement("tr");
+    tr.append(
+      createTextCell(String(i + 1), "num"),
+      createTextCell(entry.email || "—"),
+      createTextCell(entry.url)
+    );
+    el.manualPreviewTbody.appendChild(tr);
   }
-  updateUrlCountHint();
+  if (count > limit) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 3;
+    td.className = "muted";
+    td.textContent = `…and ${count - limit} more profile(s) detected.`;
+    tr.appendChild(td);
+    el.manualPreviewTbody.appendChild(tr);
+  }
+  updateStepper();
 }
 
 function fileToBase64(file) {
@@ -620,7 +653,7 @@ async function handleSheetFile(file) {
    ============================================================ */
 function updateStepper() {
   const inputCount =
-    state.inputMode === "upload" ? state.uploadedRows.length : getManualValidEntries().length;
+    state.inputMode === "upload" ? state.uploadedRows.length : state.manualEntries.length;
   const hasResults = Boolean(state.lastResult?.profiles?.length);
 
   let activeIndex = 0;
@@ -646,7 +679,7 @@ function setLoading(loading, label = "Extracting…") {
 
 function buildInputPayload() {
   const rows =
-    state.inputMode === "upload" ? state.uploadedRows : getManualValidEntries();
+    state.inputMode === "upload" ? state.uploadedRows : state.manualEntries;
   const urls = rows.map((r) => r.url);
   const inputMeta = {};
   for (const r of rows) {
@@ -821,7 +854,60 @@ function renderResults(result) {
   updateStepper();
 }
 
+function formatCompanySizeClient(company) {
+  if (!company || typeof company !== "object") return "";
+  const raw = company.company_size || company.employeeCountRange || company.employees || "";
+  const text = String(raw || "").replace(/\bemployees?\b/gi, "").trim();
+  if (text) {
+    const plusMatch = /^(\d[\d,]*)\s*\+$/.exec(text);
+    if (plusMatch) return `${plusMatch[1].replaceAll(",", "")} -`;
+    const dashMatch = /^(\d[\d,]*)\s*[-–]\s*(\d[\d,]*)$/.exec(text);
+    if (dashMatch) return `${dashMatch[1].replaceAll(",", "")} - ${dashMatch[2].replaceAll(",", "")}`;
+    return text;
+  }
+  const n = Number(company.employees_in_linkedin ?? company.employee_count ?? NaN);
+  if (!Number.isFinite(n) || n < 1) return "";
+  if (n > 10000) return "10001 -";
+  if (n >= 5001) return "5001 - 10000";
+  if (n >= 1001) return "1001 - 5000";
+  if (n >= 501) return "501 - 1000";
+  if (n >= 201) return "201 - 500";
+  if (n >= 51) return "51 - 200";
+  if (n >= 11) return "11 - 50";
+  return "1 - 10";
+}
+
+function applyEnrichedCompanies(mergedResult, enrichedCompanies) {
+  if (!enrichedCompanies || typeof enrichedCompanies !== "object") return;
+  const companyList = Object.entries(enrichedCompanies);
+  if (companyList.length === 0) return;
+
+  mergedResult.profiles.forEach((profile, idx) => {
+    const data = profile.data || {};
+    const compObj = data.current_company && typeof data.current_company === "object" ? data.current_company : {};
+    const compLink = String(compObj.link || compObj.url || data.current_company_url || "").toLowerCase();
+    const compId = String(compObj.company_id || data.current_company_company_id || "").toLowerCase();
+
+    const found = companyList.find(([url, rec]) => {
+      const slug = url.split("/company/")[1]?.toLowerCase() || "";
+      return (compId && slug === compId) || (compLink && compLink.includes(slug)) || (rec?.id && String(rec.id).toLowerCase() === compId);
+    });
+    if (!found) return;
+
+    const compData = found[1];
+    profile.data = { ...data, _company: compData };
+    const flat = mergedResult.flattened_profiles[idx];
+    if (flat) {
+      const sizeStr = formatCompanySizeClient(compData);
+      if (sizeStr && !flat["Employees"]) flat["Employees"] = sizeStr;
+      const ind = compData.industries || compData.industry || "";
+      if (ind && !flat["Industry"]) flat["Industry"] = String(ind).trim();
+    }
+  });
+}
+
 async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
+  const enrichCompany = Boolean(el.enrichCompany?.checked);
   setLoading(true, `${batchLabel}Checking cache…`);
 
   const startRes = await fetch("/api/analyze-start", {
@@ -831,6 +917,7 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
       urls: batchUrls,
       input_metadata: inputMeta,
       bypass_cache: el.bypassCache.checked,
+      enrich_company: enrichCompany,
     }),
   });
 
@@ -848,7 +935,7 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
 
   updateQuotaUI(startData);
 
-  if (!startData.run_id) {
+  if (!startData.run_id && !startData.company_run_id) {
     return mergeOrderedResults(startData, {
       scraped_profiles: [],
       flattened_scraped_profiles: [],
@@ -856,10 +943,26 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
     });
   }
 
+  let activeRunId = startData.run_id || startData.company_run_id;
+  let activeUrls = startData.run_id ? startData.uncached_urls : startData.company_urls;
+  let pollMode = startData.run_id ? "person" : "company";
+  let mergedSoFar = startData.run_id
+    ? null
+    : mergeOrderedResults(startData, {
+        scraped_profiles: [],
+        flattened_scraped_profiles: [],
+        missing_urls: [],
+      });
+
   const startedAt = Date.now();
   while (true) {
     const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-    setLoading(true, `${batchLabel}Extracting (${elapsedSec}s)…`);
+    setLoading(
+      true,
+      pollMode === "company"
+        ? `${batchLabel}Enriching company details (${elapsedSec}s)…`
+        : `${batchLabel}Extracting (${elapsedSec}s)…`
+    );
 
     if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
       throw new Error("Timed out waiting for extraction to complete.");
@@ -871,9 +974,11 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        run_id: startData.run_id,
-        uncached_urls: startData.uncached_urls,
+        run_id: activeRunId,
+        uncached_urls: activeUrls,
         input_metadata: inputMeta,
+        mode: pollMode,
+        enrich_company: pollMode === "person" && enrichCompany,
       }),
     });
 
@@ -886,8 +991,22 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
       throw new Error(pollData.detail || "Failed while checking extraction status.");
     }
 
+    if (pollData.status === "COMPANY_RUNNING" && pollMode === "person") {
+      updateQuotaUI(pollData);
+      mergedSoFar = mergeOrderedResults(startData, pollData);
+      activeRunId = pollData.company_run_id;
+      activeUrls = pollData.company_urls;
+      pollMode = "company";
+      continue;
+    }
+
     if (pollData.status === "SUCCEEDED") {
       updateQuotaUI(pollData);
+      if (pollMode === "company" && mergedSoFar) {
+        applyEnrichedCompanies(mergedSoFar, pollData.enriched_companies);
+        mergedSoFar.cached_profiles_count = pollData.cached_profiles_count;
+        return mergedSoFar;
+      }
       return mergeOrderedResults(startData, pollData);
     }
   }
@@ -902,8 +1021,8 @@ async function handleAnalyze(event) {
     showError(
       state.inputMode === "upload"
         ? "Upload an .xlsx or .csv file containing LinkedIn profile URLs."
-        : "Enter at least one valid LinkedIn profile URL.",
-      state.inputMode === "upload" ? el.uploadDropzone : el.manualRowsContainer
+        : "Paste at least one LinkedIn profile URL.",
+      state.inputMode === "upload" ? el.uploadDropzone : el.manualParagraphInput
     );
     return;
   }
@@ -1555,17 +1674,18 @@ el.bannerSwitchKeyBtn.addEventListener("click", openSwitchKeyModal);
 // Input Modes
 el.tabManualBtn.addEventListener("click", () => setInputMode("manual"));
 el.tabUploadBtn.addEventListener("click", () => setInputMode("upload"));
-el.addRowBtn.addEventListener("click", () => {
-  state.manualRows.push({ id: state.nextRowId++, email: "", url: "" });
-  renderManualRows();
+el.manualParagraphInput.addEventListener("input", renderManualPreview);
+el.clearManualBtn.addEventListener("click", () => {
+  el.manualParagraphInput.value = "";
+  renderManualPreview();
 });
 el.sampleBtn.addEventListener("click", () => {
-  state.manualRows = [
-    { id: state.nextRowId++, email: "bill.gates@example.com", url: "https://www.linkedin.com/in/williamhgates/" },
-    { id: state.nextRowId++, email: "satya.nadella@microsoft.com", url: "https://www.linkedin.com/in/satyanadella/" },
-  ];
-  renderManualRows();
-  showToast("Sample rows loaded");
+  el.manualParagraphInput.value = [
+    "katie.olsen@nfiindustries.com — https://www.linkedin.com/in/katiedolaraolsen",
+    "Satya Nadella <satya@microsoft.com> https://www.linkedin.com/in/satyanadella/",
+  ].join("\n");
+  renderManualPreview();
+  showToast("Sample loaded");
 });
 
 // File Upload & Drag-and-Drop
@@ -1642,5 +1762,5 @@ document.addEventListener("keydown", (e) => {
 // Boot
 initPosterLight();
 initHoldToClear();
-renderManualRows();
+renderManualPreview();
 fetchHealth();

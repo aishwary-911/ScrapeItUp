@@ -53,6 +53,8 @@ export async function handler(event) {
       userRole: user.role,
       settings,
       store,
+      mode: body.mode === "company" ? "company" : "person",
+      enrichCompany: Boolean(body.enrich_company),
     });
 
     result.flattened_scraped_profiles = result.scraped_profiles.map((p, i) =>
