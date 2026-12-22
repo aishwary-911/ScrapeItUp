@@ -122,7 +122,19 @@ export async function verifyBrightDataKey(rawKey, datasetId, fetchImpl = fetch) 
  */
 export async function buildQuotaContext(store, userRole) {
   const isAdmin = userRole === "admin";
-  const activeRow = await store.getActiveApiKey();
+  let activeRow = null;
+  try {
+    activeRow = await store.getActiveApiKey();
+  } catch (err) {
+    if (err?.code === "PGRST205" || err?.code === "42P01") {
+      return {
+        extraction_limit_reached: false,
+        extraction_unavailable: true,
+        ...(isAdmin ? { active_key_summary: null, api_keys_count: 0, has_alternative_keys: false } : {}),
+      };
+    }
+    throw err;
+  }
 
   if (!activeRow) {
     return {

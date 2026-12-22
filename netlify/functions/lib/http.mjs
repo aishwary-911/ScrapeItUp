@@ -233,6 +233,34 @@ export function errorResponse(err, event = null, settings = null) {
     code: err?.code || null,
     message: sanitizeLogMessage(err?.message),
   });
+
+  // Safe, non-secret setup diagnostics when database schema or connection is misconfigured
+  const code = String(err?.code || "");
+  if (code === "PGRST205" || code === "42P01") {
+    return jsonResponse(
+      503,
+      { detail: "Database setup incomplete: run supabase/schema.sql in Supabase SQL Editor." },
+      event,
+      settings
+    );
+  }
+  if (code === "42501") {
+    return jsonResponse(
+      503,
+      { detail: "Database permission denied: verify SUPABASE_SERVICE_ROLE_KEY in Netlify." },
+      event,
+      settings
+    );
+  }
+  if (code === "ENETUNREACH" || code === "ECONNREFUSED" || code === "ENOTFOUND") {
+    return jsonResponse(
+      503,
+      { detail: "Database unreachable: verify SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Netlify." },
+      event,
+      settings
+    );
+  }
+
   return jsonResponse(
     500,
     { detail: "Internal server error. Please try again later." },
