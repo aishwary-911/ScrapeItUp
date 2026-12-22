@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Privacy Policy — ScrapeItUp</title>
-  <meta name="description" content="How ScrapeItUp handles BYOK Apify tokens, Supabase cached profile data, and deletion requests." />
+  <meta name="description" content="How ScrapeItUp protects account access, uploaded spreadsheets, and saved profile data." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -38,29 +38,31 @@
     <div class="container">
       <article class="doc-card">
         <h1>Privacy Policy</h1>
-        <p class="muted">Last updated: December 20, 2026</p>
+        <p class="muted">Last updated: December 22, 2026</p>
 
-        <h2>1. Your Apify API Token (BYOK)</h2>
+        <h2>1. Invite-Only Accounts &amp; Credentials</h2>
         <p>
-          ScrapeItUp operates on a Bring Your Own Key (BYOK) model. When you paste your Apify API token into the workbench, it is transmitted over HTTPS solely to run or poll your requested Apify Actor job and is <strong>never written to server databases or logs</strong>.
-        </p>
-        <p>
-          If you check "Keep token for this tab session only", the token is held in your browser tab's <code>sessionStorage</code> (cleared automatically when the tab closes or when you click <strong>Sign out</strong> or <strong>Forget</strong>).
+          Access to ScrapeItUp is restricted to approved accounts. Passwords are hashed using <code>scrypt</code> with unique random salts, and authenticated sessions use signed <code>HttpOnly</code>, <code>SameSite=Lax</code> cookies.
         </p>
 
-        <h2>2. Accounts &amp; Cached Profile Data</h2>
+        <h2>2. Uploaded Files &amp; Saved Profile Data</h2>
         <p>
-          Access is invite-only. Account passwords are hashed using <code>scrypt</code> with unique random salts, and sessions use <code>HttpOnly</code>, <code>SameSite=Lax</code> cookies. Extracted public LinkedIn profile JSON is cached in Supabase with Row Level Security enabled and scoped per user account so only you can view or delete your saved history.
+          Uploaded <code>.xlsx</code> and <code>.csv</code> files are parsed in memory to extract profile URLs and input metadata for your active session and are not stored on disk. Extracted profile results are stored in an access-controlled database scoped per user account so only you can view or remove entries from your saved history.
         </p>
 
-        <h2>3. Cookies &amp; Trackers</h2>
+        <h2>3. Integration Secrets</h2>
         <p>
-          ScrapeItUp sets zero advertising, analytics, or third-party tracking cookies. Only the functional <code>HttpOnly</code> session cookie and optional <code>sessionStorage</code> token retention are used.
+          Workspace integration credentials are encrypted at rest with AES-256-GCM and are accessible only to designated administrators. Standard user accounts cannot view, modify, or retrieve backend credentials.
         </p>
 
-        <h2>4. Data Deletion</h2>
+        <h2>4. Cookies &amp; Trackers</h2>
         <p>
-          You can delete any individual cached profile or clear your saved profiles directly from the <strong>Saved history</strong> panel inside the workbench. For account removal requests, contact your instance administrator.
+          ScrapeItUp sets zero advertising, analytics, or third-party tracking cookies. Only the functional <code>HttpOnly</code> session cookie is used.
+        </p>
+
+        <h2>5. Data Deletion</h2>
+        <p>
+          You can delete any individual saved profile or clear your saved history directly from the <strong>Saved history</strong> panel inside the workbench. For account removal requests, contact your workspace administrator.
         </p>
       </article>
     </div>

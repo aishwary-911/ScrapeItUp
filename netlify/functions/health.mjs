@@ -1,4 +1,5 @@
 import { getSessionUser } from "./lib/auth.mjs";
+import { buildQuotaContext } from "./lib/brightdata.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { errorResponse, handlePreflight, jsonResponse } from "./lib/http.mjs";
@@ -28,6 +29,7 @@ export async function handler(event) {
 
     const store = createStoreFromSettings(settings);
     const cachedCount = await store.countUserProfiles(user.id);
+    const quota = await buildQuotaContext(store, user.role);
 
     return jsonResponse(
       200,
@@ -35,10 +37,10 @@ export async function handler(event) {
         status: "ok",
         authenticated: true,
         user,
-        server_token_configured: Boolean(settings.apifyApiToken),
         max_urls_per_run: settings.maxUrlsPerRun,
         cache_ttl_days: settings.cacheTtlDays,
         cached_profiles_count: cachedCount,
+        ...quota,
       },
       event,
       settings

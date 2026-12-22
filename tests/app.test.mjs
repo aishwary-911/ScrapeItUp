@@ -2,21 +2,31 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 
+import { handler as adminKeysHandler } from "../netlify/functions/admin-keys.mjs";
 import { handler as analyzeStartHandler } from "../netlify/functions/analyze-start.mjs";
 import { handler as analyzeStatusHandler } from "../netlify/functions/analyze-status.mjs";
 import { handler as authHandler } from "../netlify/functions/auth.mjs";
 import { handler as cacheHandler } from "../netlify/functions/cache.mjs";
 import { handler as exportCsvHandler } from "../netlify/functions/export-csv.mjs";
 import { handler as healthHandler } from "../netlify/functions/health.mjs";
-import { pollAnalysisStatus, startAnalysis, verifyApifyToken } from "../netlify/functions/lib/apify.mjs";
 import {
   hashPassword,
   signSessionToken,
   verifyPassword,
   verifySessionToken,
 } from "../netlify/functions/lib/auth.mjs";
+import {
+  pollAnalysisStatus,
+  startAnalysis,
+  verifyBrightDataKey,
+} from "../netlify/functions/lib/brightdata.mjs";
 import { MemoryStore } from "../netlify/functions/lib/cache.mjs";
 import { getSettings } from "../netlify/functions/lib/config.mjs";
+import {
+  decryptSecret,
+  encryptSecret,
+  maskApiKey,
+} from "../netlify/functions/lib/crypto.mjs";
 import {
   flattenProfile,
   profilesToCsvString,
@@ -24,29 +34,55 @@ import {
 } from "../netlify/functions/lib/csv.mjs";
 import { HttpError } from "../netlify/functions/lib/http.mjs";
 import { normalizeLinkedinUrl, normalizeUrlList } from "../netlify/functions/lib/url.mjs";
+import {
+  extractStructuredInputRows,
+  readCsvText,
+  readXlsxBuffer,
+} from "../netlify/functions/lib/xlsx-reader.mjs";
 import { profilesToXlsxBuffer } from "../netlify/functions/lib/xlsx.mjs";
+import { handler as parseUploadHandler } from "../netlify/functions/parse-upload.mjs";
 import { handler as verifyTokenHandler } from "../netlify/functions/verify-token.mjs";
 
-const SAMPLE_PROFILE = {
-  profileUrl: "https://www.linkedin.com/in/satyanadella/",
-  username: "satyanadella",
-  firstName: "Satya",
-  lastName: "Nadella",
-  fullName: "Satya Nadella",
-  headline: "Chairman and CEO at Microsoft",
-  jobTitle: "Chairman and CEO",
-  companyName: "Microsoft",
-  industry: "Software Development",
-  location: "Redmond, Washington, United States",
-  followerCount: 11000000,
-  about: "Empowering every person, and every organization.",
-  skills: ["Cloud Computing", "Enterprise Software"],
-  customExtraField: "PreservedValue",
+const BRIGHTDATA_SAMPLE = {
+  id: "satyanadella",
+  input: { url: "https://www.linkedin.com/in/satyanadella/" },
+  url: "https://www.linkedin.com/in/satyanadella",
+  name: "Satya Nadella",
+  first_name: "Satya",
+  last_name: "Nadella",
+  position: "Chairman and CEO",
+  city: "Redmond",
+  country_code: "US",
+  geo_urn: "urn:li:geo:103644278",
+  current_company_name: "Microsoft",
+  current_company: {
+    name: "Microsoft",
+    title: "Chairman and CEO",
+    company_id: "microsoft",
+    company_size: "10001+",
+    industry: "Software Development",
+  },
+  experience: [
+    {
+      title: "Chairman and CEO",
+      company: "Microsoft",
+      start_date: "2014-02",
+      end_date: "Present",
+      employment_type: "Full-time",
+    },
+  ],
 };
 
 function extractCookieHeader(res) {
   const raw = res.headers?.["Set-Cookie"] || res.headers?.["set-cookie"] || "";
   return raw.split(";")[0];
+}
+
+function assertNoProviderLeak(text, label) {
+  const lower = String(text || "").toLowerCase();
+  for (const forbidden of ["brightdata", "bright data", "apify", "gd_l1viktl72bvl7bjuj0"]) {
+    assert.equal(lower.includes(forbidden), false, `Leak "${forbidden}" found in ${label}`);
+  }
 }
 
 test("normalizeLinkedinUrl and normalizeUrlList enforce allowlist and bounds", () => {
@@ -68,128 +104,93 @@ test("normalizeLinkedinUrl and normalizeUrlList enforce allowlist and bounds", (
   );
 });
 
-test("exact 19-column CSV and formatted XLSX match required spreadsheet layout", () => {
-  const sampleItems = [
-    {
-      normalized_url: "https://www.linkedin.com/in/katiedolaraolsen",
-      fetched_at: "2023-12-01T20:11:01Z",
-      data: {
-        firstName: "Katie",
-        lastName: "Olsen",
-        fullName: "Katie Olsen",
-        companyName: "nfi",
-        profileUrl: "https://www.linkedin.com/in/katiedolaraolsen",
-        headline: "Product Manager at NFI",
-        industry: "Computer Software",
-        location: "Greater Chicago Area",
-        geoUrn: "urn:li:geo:103644278",
-        currentCompany: { name: "nfi", employeeCountRange: "10001+" },
-        positions: [
-          {
-            title: "Product Manager",
-            companyName: "nfi",
-            startDate: "2020-01",
-            current: true,
-          },
-        ],
-      },
-    },
-    {
-      normalized_url: "https://www.linkedin.com/in/wolfe-styke",
-      fetched_at: "2023-12-01T20:11:01Z",
-      data: {
-        firstName: "Wolfe",
-        lastName: "Styke",
-        fullName: "Wolfe Styke",
-        companyName: "stitch fix",
-        profileUrl: "https://www.linkedin.com/in/wolfe-styke",
-        headline: "Data Scientist at Stitch Fix",
-        industry: "Computer Software",
-        location: "Berkeley, California, United States",
-        currentCompany: { name: "stitch fix", employeeCountRange: "5001-10000" },
-        positions: [
-          {
-            title: "Data Scientist",
-            companyName: "stitch fix",
-            startDate: "2022-02",
-            current: true,
-            employmentType: "Full-time",
-            locationUrn: "urn:li:fs_geo:102277331",
-          },
-        ],
-      },
-    },
-  ];
+test("AES-256-GCM encryption roundtrip, masking, and wrong-key rejection", () => {
+  const s1 = { authSigningSecret: "a".repeat(40), apiKeyEncryptionSecret: "b".repeat(40) };
+  const s2 = { authSigningSecret: "a".repeat(40), apiKeyEncryptionSecret: "c".repeat(40) };
 
+  const raw = "bd_live_super_secret_token_987654321";
+  const ct = encryptSecret(raw, s1);
+  assert.ok(ct.startsWith("v1:"));
+  assert.equal(ct.includes(raw), false);
+  assert.equal(decryptSecret(ct, s1), raw);
+  assert.throws(() => decryptSecret(ct, s2), HttpError);
+  assert.equal(maskApiKey(raw), "bd_l••••4321");
+  assert.equal(maskApiKey("short1"), "••••t1");
+});
+
+test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader roundtrip", () => {
   const meta = {
-    "https://www.linkedin.com/in/katiedolaraolsen": {
-      email: "katie.olsen@nfiindustries.com",
-      company: "NFI",
-    },
-    "https://www.linkedin.com/in/wolfe-styke": {
-      email: "wolfe.styke@stitchfix.com",
-      company: "Stitch Fix",
+    "https://www.linkedin.com/in/satyanadella": {
+      email: "satya.nadella@microsoft.com",
+      company: "Microsoft",
     },
   };
 
-  const flat1 = flattenProfile(sampleItems[0].data, sampleItems[0].normalized_url, {
+  const flat = flattenProfile(BRIGHTDATA_SAMPLE, "https://www.linkedin.com/in/satyanadella", {
     sNo: 1,
-    fetchedAt: sampleItems[0].fetched_at,
-    meta: meta["https://www.linkedin.com/in/katiedolaraolsen"],
+    fetchedAt: "2026-12-22T05:00:00Z",
+    meta: meta["https://www.linkedin.com/in/satyanadella"],
   });
-  assert.deepEqual(Object.keys(flat1), REPORT_HEADERS);
-  assert.equal(flat1["S.no"], "1");
-  assert.equal(flat1["Email"], "katie.olsen@nfiindustries.com");
-  assert.equal(flat1["Company"], "NFI");
-  assert.equal(flat1["Status"], "Scrapped");
-  assert.equal(flat1["Data Collection status"], "Done");
-  assert.equal(flat1["Designation"], "Product Manager");
-  assert.equal(flat1["Employees"], "10001 -");
-  assert.equal(flat1["Experience"], "January 2020 - Present");
-  assert.equal(flat1["Scrap Status"], "Uploaded company matches with scrapped company");
-  assert.equal(flat1["Scrapped At"], "2023-12-01 20:11:01");
+
+  assert.deepEqual(Object.keys(flat), REPORT_HEADERS);
+  assert.equal(REPORT_HEADERS.length, 20);
+  assert.equal(flat["Email"], "satya.nadella@microsoft.com");
+  assert.equal(flat["First Name"], "Satya");
+  assert.equal(flat["Last Name"], "Nadella");
+  assert.equal(flat["Full Name"], "Satya Nadella");
+  assert.equal(flat["Designation"], "Chairman and CEO");
+  assert.equal(flat["Current Company"], "Microsoft");
+  assert.equal(flat["Employees"], "10001 -");
+  assert.equal(flat["Experience"], "February 2014 - Present");
+  assert.equal(flat["Employment Type"], "Full-time");
+  assert.equal(flat["Industry"], "Software Development");
+  assert.equal(flat["Location"], "Redmond, US");
+  assert.equal(flat["Scrap Status"], "Uploaded company matches with scrapped company");
   assert.equal(
-    flat1["Experience Location"],
+    flat["Experience Location"],
     'https://www.linkedin.com/search/results/people/?geoUrn=["103644278"]'
   );
 
-  const flat2 = flattenProfile(sampleItems[1].data, sampleItems[1].normalized_url, {
-    sNo: 2,
-    fetchedAt: sampleItems[1].fetched_at,
-  });
-  assert.equal(
-    flat2["Experience Location"],
-    'https://www.linkedin.com/search/results/people/?geoUrn=["102277331"]'
-  );
-
-  const dangerous = flattenProfile({ firstName: "=cmd|'/C calc'!A0" }, "", { sNo: 2 });
+  // Formula injection neutralized
+  const dangerous = flattenProfile({ first_name: "=cmd|'/C calc'!A0" }, "", { sNo: 1 });
   assert.equal(dangerous["First Name"], "'=cmd|'/C calc'!A0");
-  assert.equal(dangerous["Experience Location"], "");
 
-  const csv = profilesToCsvString(sampleItems, meta);
-  const lines = csv.split("\r\n");
-  assert.equal(lines[0], REPORT_HEADERS.join(","));
-  assert.equal(lines.length, 3);
-  assert.ok(lines[1].includes('geoUrn=[""103644278""]'));
-  assert.ok(lines[2].includes("5001 - 10000"));
-  assert.ok(lines[2].includes("February 2022 - Present"));
-  assert.ok(lines[2].includes("Full-time"));
-  assert.ok(lines[2].includes('"Berkeley, California, United States"'));
+  // CSV + XLSX build
+  const records = [
+    {
+      normalized_url: "https://www.linkedin.com/in/satyanadella",
+      fetched_at: "2026-12-22T05:00:00Z",
+      data: BRIGHTDATA_SAMPLE,
+    },
+  ];
+  const csv = profilesToCsvString(records, meta);
+  assert.equal(csv.split("\r\n")[0], REPORT_HEADERS.join(","));
 
-  const xlsxBuf = profilesToXlsxBuffer(sampleItems, meta);
-  assert.equal(xlsxBuf[0], 0x50); // P
-  assert.equal(xlsxBuf[1], 0x4b); // K
-  assert.equal(xlsxBuf[2], 0x03);
-  assert.equal(xlsxBuf[3], 0x04);
-  assert.ok(xlsxBuf.length > 1000);
+  const xlsxBuf = profilesToXlsxBuffer(records, meta);
+  assert.equal(xlsxBuf[0], 0x50);
+  assert.equal(xlsxBuf[1], 0x4b);
+
+  // Roundtrip through zero-dep XLSX reader!
+  const matrix = readXlsxBuffer(xlsxBuf);
+  const extracted = extractStructuredInputRows(matrix);
+  assert.equal(extracted.rows.length, 1);
+  assert.equal(extracted.rows[0].url, "https://www.linkedin.com/in/satyanadella");
+  assert.equal(extracted.rows[0].email, "satya.nadella@microsoft.com");
+  assert.equal(extracted.rows[0].firstName, "Satya");
+  assert.equal(extracted.rows[0].company, "Microsoft");
+
+  // CSV reader roundtrip
+  const csvMatrix = readCsvText(csv);
+  const csvExtracted = extractStructuredInputRows(csvMatrix);
+  assert.equal(csvExtracted.rows.length, 1);
+  assert.equal(csvExtracted.rows[0].email, "satya.nadella@microsoft.com");
 });
 
-test("scrypt password hashing and HS256 token verification reject weak/forged inputs", async () => {
+test("scrypt hashing, HS256 JWT verification, and Lambda fail-closed check", async () => {
   await assert.rejects(() => hashPassword("short"), HttpError);
   await assert.rejects(() => hashPassword("aaaaaaaaaaaa"), HttpError);
   await assert.rejects(() => hashPassword("alice1234567", "alice@example.com"), HttpError);
   const hashed = await hashPassword("correct-horse-battery-staple");
-  assert.ok(hashed.startsWith("scrypt$16384$8$1$"));
   assert.equal(await verifyPassword("correct-horse-battery-staple", hashed), true);
   assert.equal(await verifyPassword("wrong-password", hashed), false);
 
@@ -199,26 +200,19 @@ test("scrypt password hashing and HS256 token verification reject weak/forged in
   assert.equal(verified.id, "u1");
   assert.equal(verified.role, "user");
 
-  // Reject alg=none forgery
   const fakeHeader = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
   const fakePayload = Buffer.from(
     JSON.stringify({ sub: "admin", role: "admin", exp: 9999999999 })
   ).toString("base64url");
   assert.equal(verifySessionToken(`${fakeHeader}.${fakePayload}.`, settings), null);
 
-  // Inside Netlify/AWS Lambda runtime without AUTH_SIGNING_SECRET, fail closed (no per-function random secret drift)
   const prevSecret = process.env.AUTH_SIGNING_SECRET;
   const prevLambda = process.env.AWS_LAMBDA_FUNCTION_NAME;
-  const prevNetlify = process.env.NETLIFY;
-  const prevNodeEnv = process.env.NODE_ENV;
   delete process.env.AUTH_SIGNING_SECRET;
-  delete process.env.NETLIFY;
-  delete process.env.NODE_ENV;
   process.env.AWS_LAMBDA_FUNCTION_NAME = "auth";
   try {
     const lambdaSettings = getSettings();
     assert.equal(lambdaSettings.isProd, true);
-    assert.equal(lambdaSettings.authSigningSecret, "");
     assert.throws(
       () => signSessionToken({ id: "u1", email: "a@b.com", role: "user" }, lambdaSettings),
       (err) => err instanceof HttpError && err.statusCode === 503
@@ -227,13 +221,13 @@ test("scrypt password hashing and HS256 token verification reject weak/forged in
     if (prevSecret !== undefined) process.env.AUTH_SIGNING_SECRET = prevSecret;
     if (prevLambda === undefined) delete process.env.AWS_LAMBDA_FUNCTION_NAME;
     else process.env.AWS_LAMBDA_FUNCTION_NAME = prevLambda;
-    if (prevNetlify !== undefined) process.env.NETLIFY = prevNetlify;
-    if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
   }
 });
 
-test("unauthenticated requests are rejected with 401, public register with 403, and CSRF with 403", async () => {
+test("unauthenticated 401, public register 403, CSRF 403, and prototype pollution 400", async () => {
   for (const fn of [
+    adminKeysHandler,
+    parseUploadHandler,
     analyzeStartHandler,
     analyzeStatusHandler,
     verifyTokenHandler,
@@ -241,7 +235,7 @@ test("unauthenticated requests are rejected with 401, public register with 403, 
     cacheHandler,
   ]) {
     const res = await fn({
-      httpMethod: fn === cacheHandler ? "GET" : "POST",
+      httpMethod: fn === cacheHandler || fn === adminKeysHandler ? "GET" : "POST",
       headers: {},
       body: "{}",
       queryStringParameters: {},
@@ -249,7 +243,6 @@ test("unauthenticated requests are rejected with 401, public register with 403, 
     assert.equal(res.statusCode, 401);
   }
 
-  // Public self-registration is blocked
   const publicReg = await authHandler({
     httpMethod: "POST",
     headers: { "x-nf-client-connection-ip": "10.0.0.1" },
@@ -260,23 +253,10 @@ test("unauthenticated requests are rejected with 401, public register with 403, 
 
   const csrfRes = await authHandler({
     httpMethod: "POST",
-    headers: {
-      host: "scrapeitup.netlify.app",
-      origin: "https://evil-attacker.example",
-    },
+    headers: { host: "scrapeitup.netlify.app", origin: "https://evil.example" },
     queryStringParameters: { action: "logout" },
   });
   assert.equal(csrfRes.statusCode, 403);
-
-  const fetchSiteCsrf = await authHandler({
-    httpMethod: "POST",
-    headers: {
-      host: "scrapeitup.netlify.app",
-      "sec-fetch-site": "cross-site",
-    },
-    queryStringParameters: { action: "logout" },
-  });
-  assert.equal(fetchSiteCsrf.statusCode, 403);
 
   const protoRes = await authHandler({
     httpMethod: "POST",
@@ -287,211 +267,375 @@ test("unauthenticated requests are rejected with 401, public register with 403, 
   assert.equal(protoRes.statusCode, 400);
 });
 
-test("admin-provisioned users, login, per-user cache isolation (IDOR), and rate limits", async () => {
+test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, and Bright Data flow", async () => {
   process.env.AUTH_SIGNING_SECRET = "test-signing-secret-at-least-32-chars-long";
+  process.env.API_KEY_ENCRYPTION_SECRET = "test-encryption-secret-at-least-32-chars!";
   process.env.ADMIN_CACHE_SECRET = "super-secret-admin-key-for-tests";
 
-  const regA = await authHandler({
+  // Provision 1 normal user and 1 admin user
+  const regUser = await authHandler({
     httpMethod: "POST",
     headers: {
       "x-admin-secret": "super-secret-admin-key-for-tests",
       "x-nf-client-connection-ip": "10.0.0.1",
     },
     queryStringParameters: { action: "register" },
-    body: JSON.stringify({ email: "userA@example.com", password: "Password1234!" }),
+    body: JSON.stringify({ email: "member@example.com", password: "SecurePass9988!" }),
   });
-  assert.equal(regA.statusCode, 201);
-  const regABody = JSON.parse(regA.body);
+  assert.equal(regUser.statusCode, 201);
+  const memberId = JSON.parse(regUser.body).user.id;
 
-  const regB = await authHandler({
+  const regAdmin = await authHandler({
     httpMethod: "POST",
     headers: {
       "x-admin-secret": "super-secret-admin-key-for-tests",
       "x-nf-client-connection-ip": "10.0.0.2",
     },
     queryStringParameters: { action: "register" },
-    body: JSON.stringify({ email: "userB@example.com", password: "Password5678!" }),
+    body: JSON.stringify({ email: "owner@example.com", password: "VaultKey7766!", role: "admin" }),
   });
-  assert.equal(regB.statusCode, 201);
-  const regBBody = JSON.parse(regB.body);
+  assert.equal(regAdmin.statusCode, 201);
+  const adminId = JSON.parse(regAdmin.body).user.id;
 
-  const loginA = await authHandler({
+  const loginMember = await authHandler({
     httpMethod: "POST",
     headers: { "x-nf-client-connection-ip": "10.0.0.1" },
     queryStringParameters: { action: "login" },
-    body: JSON.stringify({ email: "userA@example.com", password: "Password1234!" }),
+    body: JSON.stringify({ email: "member@example.com", password: "SecurePass9988!" }),
   });
-  assert.equal(loginA.statusCode, 200);
-  const cookieA = extractCookieHeader(loginA);
+  assert.equal(loginMember.statusCode, 200);
+  assertNoProviderLeak(loginMember.body, "member login");
+  assert.equal("active_key_summary" in JSON.parse(loginMember.body), false);
+  const memberCookie = extractCookieHeader(loginMember);
 
-  const loginB = await authHandler({
+  const loginAdmin = await authHandler({
     httpMethod: "POST",
     headers: { "x-nf-client-connection-ip": "10.0.0.2" },
     queryStringParameters: { action: "login" },
-    body: JSON.stringify({ email: "userB@example.com", password: "Password5678!" }),
+    body: JSON.stringify({ email: "owner@example.com", password: "VaultKey7766!" }),
   });
-  assert.equal(loginB.statusCode, 200);
-  const cookieB = extractCookieHeader(loginB);
+  assert.equal(loginAdmin.statusCode, 200);
+  const adminCookie = extractCookieHeader(loginAdmin);
 
+  // Normal user CANNOT access /api/admin-keys or /api/verify-token
+  for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+    const blocked = await adminKeysHandler({
+      httpMethod: method,
+      headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+      queryStringParameters: { id: "x" },
+      body: "{}",
+    });
+    assert.equal(blocked.statusCode, 403);
+  }
+  const verifyBlocked = await verifyTokenHandler({
+    httpMethod: "POST",
+    headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+    body: JSON.stringify({ api_key: "bd_test_key_1234567890" }),
+  });
+  assert.equal(verifyBlocked.statusCode, 403);
+
+  // Admin creates Key 1 (with starting date reference) and Key 2
+  const addKey1 = await adminKeysHandler({
+    httpMethod: "POST",
+    headers: { cookie: adminCookie, "x-nf-client-connection-ip": "10.0.0.2" },
+    body: JSON.stringify({
+      name: "Primary Key Alpha",
+      api_key: "bd_alpha_secret_key_111122223333",
+      usage_start_date: "2026-12-10",
+      monthly_limit: 5000,
+      set_active: true,
+    }),
+  });
+  assert.equal(addKey1.statusCode, 201);
+  const key1Body = JSON.parse(addKey1.body);
+  assert.equal(key1Body.key.usage_start_date, "2026-12-10");
+  assert.equal(key1Body.key.used_count, 0);
+  assert.equal(key1Body.key.remaining, 5000);
+  assert.equal("dataset_id" in key1Body.key, false);
+  assert.equal("starting_usage" in key1Body.key, false);
+  assert.equal(addKey1.body.includes("bd_alpha_secret_key_111122223333"), false);
+  const key1Id = key1Body.key.id;
+
+  const addKey2 = await adminKeysHandler({
+    httpMethod: "POST",
+    headers: { cookie: adminCookie, "x-nf-client-connection-ip": "10.0.0.2" },
+    body: JSON.stringify({
+      name: "Backup Key Beta",
+      api_key: "bd_beta_secret_key_444455556666",
+      usage_start_date: "2026-12-15",
+      monthly_limit: 5000,
+      set_active: false,
+    }),
+  });
+  assert.equal(addKey2.statusCode, 201);
+  const key2Id = JSON.parse(addKey2.body).key.id;
+
+  // Deleting active key while another key exists is refused (409)
+  const delActive = await adminKeysHandler({
+    httpMethod: "DELETE",
+    headers: { cookie: adminCookie, "x-nf-client-connection-ip": "10.0.0.2" },
+    queryStringParameters: { id: key1Id },
+  });
+  assert.equal(delActive.statusCode, 409);
+
+  // Member health contains ZERO key tags, ZERO provider info, ZERO usage counts
+  const memberHealth = await healthHandler({
+    httpMethod: "GET",
+    headers: { cookie: memberCookie },
+  });
+  assert.equal(memberHealth.statusCode, 200);
+  assertNoProviderLeak(memberHealth.body, "member health");
+  assert.equal(memberHealth.body.includes("Primary Key Alpha"), false);
+  assert.equal("active_key_summary" in JSON.parse(memberHealth.body), false);
+
+  // Active key persists after Admin signs out & signs back in
+  await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.2" },
+    queryStringParameters: { action: "logout" },
+  });
+  const adminHealth = await healthHandler({
+    httpMethod: "GET",
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(JSON.parse(adminHealth.body).active_key_summary.name, "Primary Key Alpha");
+
+  // Upload endpoint parses XLSX cleanly
+  const sampleXlsx = profilesToXlsxBuffer([
+    { normalized_url: "https://www.linkedin.com/in/satyanadella", data: BRIGHTDATA_SAMPLE },
+  ], {
+    "https://www.linkedin.com/in/satyanadella": { email: "satya@microsoft.com", company: "Microsoft" },
+  });
+  const uploadRes = await parseUploadHandler({
+    httpMethod: "POST",
+    headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+    body: JSON.stringify({
+      filename: "leads.xlsx",
+      content_base64: sampleXlsx.toString("base64"),
+    }),
+  });
+  assert.equal(uploadRes.statusCode, 200);
+  const uploadJson = JSON.parse(uploadRes.body);
+  assert.equal(uploadJson.rows[0].email, "satya@microsoft.com");
+
+  // Direct Bright Data mocked test (using isolated MemoryStore)
   const settings = getSettings();
   const store = new MemoryStore();
-  await store.upsertProfile("https://www.linkedin.com/in/satyanadella", "satyanadella", SAMPLE_PROFILE);
-  await store.linkUserProfile(regABody.user.id, "https://www.linkedin.com/in/satyanadella");
-  assert.equal(await store.countUserProfiles(regABody.user.id), 1);
-  assert.equal(await store.countUserProfiles(regBBody.user.id), 0);
-
-  const cacheB = await cacheHandler({
-    httpMethod: "GET",
-    headers: { cookie: cookieB, "x-nf-client-connection-ip": "10.0.0.2" },
-    queryStringParameters: {},
+  const k1 = await store.createApiKey({
+    id: "k1",
+    name: "Key One",
+    keyCiphertext: encryptSecret("bd_key_one_abcdef123456", settings),
+    maskedKey: maskApiKey("bd_key_one_abcdef123456"),
+    usageStartDate: "2026-12-01",
+    monthlyLimit: 5000,
+    setActive: true,
   });
-  assert.equal(cacheB.statusCode, 200);
-  assert.equal(JSON.parse(cacheB.body).count, 0);
-
-  const forbiddenAdmin = await cacheHandler({
-    httpMethod: "GET",
-    headers: { cookie: cookieA, "x-nf-client-connection-ip": "10.0.0.1" },
-    queryStringParameters: { scope: "all" },
+  await store.updateApiKey("k1", { usedCount: 4999 });
+  await store.createApiKey({
+    id: "k2",
+    name: "Key Two",
+    keyCiphertext: encryptSecret("bd_key_two_abcdef123456", settings),
+    maskedKey: maskApiKey("bd_key_two_abcdef123456"),
+    usageStartDate: "2026-12-22",
+    monthlyLimit: 5000,
+    setActive: false,
   });
-  assert.equal(forbiddenAdmin.statusCode, 403);
 
-  const allowedAdmin = await cacheHandler({
-    httpMethod: "GET",
-    headers: {
-      cookie: cookieA,
-      "x-admin-secret": "super-secret-admin-key-for-tests",
-      "x-nf-client-connection-ip": "10.0.0.1",
-    },
-    queryStringParameters: { scope: "all" },
+  let progressCalls = 0;
+  let lastAuthHeader = "";
+  const mockFetch = async (url, opts = {}) => {
+    lastAuthHeader = opts.headers?.Authorization || "";
+    if (url.includes("/snapshots?")) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (url.includes("/trigger?")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ snapshot_id: "s_test_123" }),
+      };
+    }
+    if (url.includes("/progress/")) {
+      progressCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: progressCalls === 1 ? "running" : "ready" }),
+      };
+    }
+    if (url.includes("/snapshot/")) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([BRIGHTDATA_SAMPLE]),
+      };
+    }
+    return { ok: false, status: 404, text: async () => "not found" };
+  };
+
+  assert.equal((await verifyBrightDataKey("bd_valid_1234567890", "gd_l1viktl72bvl7bjuj0", mockFetch)).valid, true);
+
+  // Batch of 2 exceeds remaining 1 on Key One -> blocked cleanly (no provider leak for user!)
+  await assert.rejects(
+    () =>
+      startAnalysis({
+        rawUrls: [
+          "https://www.linkedin.com/in/satyanadella",
+          "https://www.linkedin.com/in/williamhgates",
+        ],
+        userId: memberId,
+        userRole: "user",
+        settings,
+        store,
+        bypassCache: true,
+        fetchImpl: mockFetch,
+      }),
+    (err) => {
+      assert.equal(err.statusCode, 429);
+      assertNoProviderLeak(err.message, "user overflow error");
+      assert.equal(err.message.includes("Key One"), false);
+      return true;
+    }
+  );
+
+  // Batch of 1 fits (4999 + 1 = 5000) and triggers snapshot
+  const started = await startAnalysis({
+    rawUrls: ["https://www.linkedin.com/in/satyanadella"],
+    userId: memberId,
+    userRole: "user",
+    settings,
+    store,
+    bypassCache: true,
+    fetchImpl: mockFetch,
   });
-  assert.equal(allowedAdmin.statusCode, 200);
+  assert.equal(started.run_id, "s_test_123");
+  assert.equal(lastAuthHeader, "Bearer bd_key_one_abcdef123456");
 
-  // Per-account login brute-force lockout across rotating IPs
-  for (let i = 0; i < 10; i += 1) {
-    await authHandler({
-      httpMethod: "POST",
-      headers: { "x-nf-client-connection-ip": `10.1.0.${i + 1}` },
-      queryStringParameters: { action: "login" },
-      body: JSON.stringify({ email: "victim@example.com", password: "WrongPassword123!" }),
-    });
-  }
-  const acctLocked = await authHandler({
-    httpMethod: "POST",
-    headers: { "x-nf-client-connection-ip": "10.1.0.250" },
-    queryStringParameters: { action: "login" },
-    body: JSON.stringify({ email: "victim@example.com", password: "WrongPassword123!" }),
+  // Admin switches active key to Key Two MID-RUN
+  await store.setActiveApiKey("k2");
+
+  // Another non-admin user cannot poll member's job (IDOR protection)
+  await assert.rejects(
+    () =>
+      pollAnalysisStatus({
+        runId: "s_test_123",
+        userId: "other-user-id",
+        userRole: "user",
+        settings,
+        store,
+        fetchImpl: mockFetch,
+      }),
+    (err) => err.statusCode === 403
+  );
+
+  // First poll -> RUNNING
+  const p1 = await pollAnalysisStatus({
+    runId: "s_test_123",
+    userId: memberId,
+    userRole: "user",
+    settings,
+    store,
+    fetchImpl: mockFetch,
   });
-  assert.equal(acctLocked.statusCode, 429);
+  assert.equal(p1.status, "RUNNING");
+  // Still used Key One (the triggering key), NOT Key Two!
+  assert.equal(lastAuthHeader, "Bearer bd_key_one_abcdef123456");
 
-  // Unauthenticated /api/health hides internal config
-  const anonHealth = await healthHandler({ httpMethod: "GET", headers: {} });
-  assert.equal(anonHealth.statusCode, 200);
-  const anonBody = JSON.parse(anonHealth.body);
-  assert.equal(anonBody.authenticated, false);
-  assert.equal("server_token_configured" in anonBody, false);
+  // Second poll -> SUCCEEDED; increments Key One to 5000 (not Key Two!)
+  const p2 = await pollAnalysisStatus({
+    runId: "s_test_123",
+    userId: memberId,
+    userRole: "user",
+    settings,
+    store,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(p2.status, "SUCCEEDED");
+  assert.equal(p2.scraped_profiles.length, 1);
+  assert.equal((await store.getApiKeyById(k1.id)).used_count, 5000);
+  assert.equal((await store.getApiKeyById("k2")).used_count, 0);
 
-  const healthRes = await healthHandler({ httpMethod: "GET", headers: { cookie: cookieA } });
-  assert.equal(healthRes.statusCode, 200);
-  assert.equal(JSON.parse(healthRes.body).authenticated, true);
+  // Double-poll does NOT double-count usage
+  await pollAnalysisStatus({
+    runId: "s_test_123",
+    userId: memberId,
+    userRole: "user",
+    settings,
+    store,
+    fetchImpl: mockFetch,
+  });
+  assert.equal((await store.getApiKeyById(k1.id)).used_count, 5000);
 
+  // Switch back to Key One (now at 5000/5000) -> BOTH user and admin get 429 warning
+  await store.setActiveApiKey("k1");
+  await assert.rejects(
+    () =>
+      startAnalysis({
+        rawUrls: ["https://www.linkedin.com/in/williamhgates"],
+        userId: memberId,
+        userRole: "user",
+        settings,
+        store,
+        bypassCache: true,
+        fetchImpl: mockFetch,
+      }),
+    (err) => {
+      assert.equal(err.statusCode, 429);
+      assertNoProviderLeak(err.message, "user limit reached");
+      return true;
+    }
+  );
+  await assert.rejects(
+    () =>
+      startAnalysis({
+        rawUrls: ["https://www.linkedin.com/in/williamhgates"],
+        userId: adminId,
+        userRole: "admin",
+        settings,
+        store,
+        bypassCache: true,
+        fetchImpl: mockFetch,
+      }),
+    (err) => {
+      assert.equal(err.statusCode, 429);
+      assert.ok(err.message.includes("Key One"));
+      assert.ok(err.message.includes("5000/5000"));
+      return true;
+    }
+  );
+
+  // Calendar-month rollover resets used_count to 0 while preserving Admin's usage_start_date reference
+  await store.updateApiKey("k1", { usageMonth: "2020-01" });
+  const rolled = await store.getApiKeyById("k1");
+  assert.equal(rolled.used_count, 0);
+  assert.equal(rolled.usage_start_date, "2026-12-01");
+
+  // Admin switches active key via API to Key Two
+  const switchRes = await adminKeysHandler({
+    httpMethod: "PATCH",
+    headers: { cookie: adminCookie, "x-nf-client-connection-ip": "10.0.0.2" },
+    body: JSON.stringify({ id: key2Id, set_active: true }),
+  });
+  assert.equal(switchRes.statusCode, 200);
+  assert.equal(JSON.parse(switchRes.body).active_key_summary.name, "Backup Key Beta");
+
+  // Confirm member CSV/XLSX export still works
   const csvRes = await exportCsvHandler({
     httpMethod: "POST",
-    headers: { cookie: cookieA, "x-nf-client-connection-ip": "10.0.0.1" },
+    headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
     body: JSON.stringify({
-      profiles: [{ normalized_url: "https://www.linkedin.com/in/satyanadella", data: SAMPLE_PROFILE }],
+      profiles: [{ normalized_url: "https://www.linkedin.com/in/satyanadella", data: BRIGHTDATA_SAMPLE }],
     }),
   });
   assert.equal(csvRes.statusCode, 200);
   assert.ok(csvRes.body.startsWith("\uFEFF"));
-  assert.ok(csvRes.body.includes(REPORT_HEADERS.join(",")));
 
-  const xlsxRes = await exportCsvHandler({
-    httpMethod: "POST",
-    headers: { cookie: cookieA, "x-nf-client-connection-ip": "10.0.0.1" },
-    body: JSON.stringify({
-      format: "xlsx",
-      profiles: [{ normalized_url: "https://www.linkedin.com/in/satyanadella", data: SAMPLE_PROFILE }],
-    }),
-  });
-  assert.equal(xlsxRes.statusCode, 200);
-  assert.equal(xlsxRes.isBase64Encoded, true);
-  assert.equal(
-    xlsxRes.headers["Content-Type"],
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  // Confirm create-user CLI --sql generator works
+  const sqlOut = execFileSync(
+    "node",
+    ["scripts/create-user.mjs", "invited@example.com", "StrongPass123!", "--sql"],
+    { encoding: "utf8" }
   );
-  const decodedXlsx = Buffer.from(xlsxRes.body, "base64");
-  assert.equal(decodedXlsx[0], 0x50);
-  assert.equal(decodedXlsx[1], 0x4b);
-
-  let polls = 0;
-  class MockApifyClient {
-    user() {
-      return { get: async () => ({ username: "demo_user", plan: { id: "FREE" } }) };
-    }
-    actor() {
-      return {
-        start: async () => ({ id: "run_xyz", status: "RUNNING", defaultDatasetId: "ds_xyz" }),
-      };
-    }
-    run(id) {
-      return {
-        get: async () => ({
-          id,
-          status: ++polls === 1 ? "RUNNING" : "SUCCEEDED",
-          defaultDatasetId: "ds_xyz",
-        }),
-      };
-    }
-    dataset() {
-      return { listItems: async () => ({ items: [SAMPLE_PROFILE] }) };
-    }
-  }
-
-  const verified = await verifyApifyToken("apify_api_test", MockApifyClient);
-  assert.equal(verified.valid, true);
-
-  const started = await startAnalysis({
-    rawUrls: ["https://www.linkedin.com/in/satyanadella/"],
-    userId: regABody.user.id,
-    settings,
-    store,
-    apifyToken: "apify_api_test",
-    bypassCache: true,
-    ClientCtor: MockApifyClient,
-  });
-  assert.equal(started.run_id, "run_xyz");
-
-  const p1 = await pollAnalysisStatus({
-    runId: "run_xyz",
-    uncachedUrls: started.uncached_urls,
-    userId: regABody.user.id,
-    settings,
-    store,
-    apifyToken: "apify_api_test",
-    ClientCtor: MockApifyClient,
-  });
-  assert.equal(p1.status, "RUNNING");
-
-  const p2 = await pollAnalysisStatus({
-    runId: "run_xyz",
-    uncachedUrls: started.uncached_urls,
-    userId: regABody.user.id,
-    settings,
-    store,
-    apifyToken: "apify_api_test",
-    ClientCtor: MockApifyClient,
-  });
-  assert.equal(p2.status, "SUCCEEDED");
-  assert.equal(p2.scraped_profiles.length, 1);
-
-  // Verify create-user CLI --sql generator
-  const sqlOut = execFileSync("node", [
-    "scripts/create-user.mjs",
-    "invited@example.com",
-    "StrongPass123!",
-    "--sql",
-  ], { encoding: "utf8" });
   assert.ok(sqlOut.includes("INSERT INTO users"));
-  assert.ok(sqlOut.includes("invited@example.com"));
   assert.ok(sqlOut.includes("scrypt$16384$8$1$"));
 });

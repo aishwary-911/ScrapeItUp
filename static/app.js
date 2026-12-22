@@ -1,4 +1,3 @@
-const STORAGE_KEY = "scrapeitup_apify_token";
 const POLL_INTERVAL_MS = 2500;
 const MAX_POLL_WAIT_MS = 180000;
 const HOLD_CLEAR_MS = 1200;
@@ -9,53 +8,88 @@ const state = {
   lastResult: null,
   health: null,
   user: null,
+  activeView: "workbench", // "workbench" | "admin-keys"
+  inputMode: "manual", // "manual" | "upload"
+  manualRows: [{ id: 1, email: "", url: "" }],
+  nextRowId: 2,
+  uploadedRows: [], // [{ url, email, firstName, lastName, company }]
+  uploadedFileName: "",
+  inputMetaByUrl: {},
+  adminKeys: [],
   activeModalRaw: null,
   toastTimer: null,
   isAnalyzing: false,
-  inputMetaByUrl: {},
 };
 
 const el = {
+  // Header
   headerUserControls: document.getElementById("header-user-controls"),
+  navWorkbenchBtn: document.getElementById("nav-workbench-btn"),
+  navAdminKeysBtn: document.getElementById("nav-admin-keys-btn"),
   headerUserEmail: document.getElementById("header-user-email"),
   cacheCountPill: document.getElementById("cache-count-pill"),
   logoutBtn: document.getElementById("logout-btn"),
+
+  // Auth
   authGate: document.getElementById("auth-gate"),
-  workbench: document.getElementById("workbench"),
   authForm: document.getElementById("auth-form"),
   authEmail: document.getElementById("auth-email"),
   authPassword: document.getElementById("auth-password"),
   authSubmitBtn: document.getElementById("auth-submit-btn"),
   authError: document.getElementById("auth-error"),
-  tokenOptionalHint: document.getElementById("token-optional-hint"),
-  apifyToken: document.getElementById("apify-token"),
-  toggleTokenBtn: document.getElementById("toggle-token-btn"),
-  verifyTokenBtn: document.getElementById("verify-token-btn"),
-  forgetTokenBtn: document.getElementById("forget-token-btn"),
-  rememberToken: document.getElementById("remember-token"),
-  tokenVerifyStatus: document.getElementById("token-verify-status"),
-  urlsInput: document.getElementById("urls-input"),
-  urlCountHint: document.getElementById("url-count-hint"),
-  urlFileInput: document.getElementById("url-file-input"),
+
+  // Workbench & Role-Aware Banners
+  workbench: document.getElementById("workbench"),
+  limitWarningBanner: document.getElementById("limit-warning-banner"),
+  limitBannerTitle: document.getElementById("limit-banner-title"),
+  limitBannerText: document.getElementById("limit-banner-text"),
+  bannerSwitchKeyBtn: document.getElementById("banner-switch-key-btn"),
+
+  adminActiveKeyBar: document.getElementById("admin-active-key-bar"),
+  wbActiveKeyName: document.getElementById("wb-active-key-name"),
+  wbActiveKeyUsage: document.getElementById("wb-active-key-usage"),
+  wbActiveKeyProgress: document.getElementById("wb-active-key-progress"),
+  wbSwitchKeyBtn: document.getElementById("wb-switch-key-btn"),
+  wbManageKeysBtn: document.getElementById("wb-manage-keys-btn"),
+
+  // Input Mode Tabs
+  tabManualBtn: document.getElementById("tab-manual-btn"),
+  tabUploadBtn: document.getElementById("tab-upload-btn"),
+  panelManual: document.getElementById("panel-manual"),
+  panelUpload: document.getElementById("panel-upload"),
+  manualRowsContainer: document.getElementById("manual-rows-container"),
+  addRowBtn: document.getElementById("add-row-btn"),
   sampleBtn: document.getElementById("sample-btn"),
-  scrapeCompany: document.getElementById("scrape-company"),
-  findContacts: document.getElementById("find-contacts"),
+  urlCountHint: document.getElementById("url-count-hint"),
+
+  // Upload
+  uploadDropzone: document.getElementById("upload-dropzone"),
+  sheetFileInput: document.getElementById("sheet-file-input"),
+  clearUploadBtn: document.getElementById("clear-upload-btn"),
+  uploadSummary: document.getElementById("upload-summary"),
+  uploadSummaryText: document.getElementById("upload-summary-text"),
+  uploadSkippedText: document.getElementById("upload-skipped-text"),
+  uploadPreviewWrap: document.getElementById("upload-preview-wrap"),
+  uploadPreviewTbody: document.getElementById("upload-preview-tbody"),
+
+  // Analyze
   bypassCache: document.getElementById("bypass-cache"),
-  compassGroup: document.getElementById("compass-group"),
-  compassToken: document.getElementById("compass-token"),
   analyzeForm: document.getElementById("analyze-form"),
   analyzeBtn: document.getElementById("analyze-btn"),
   analyzeSpinner: document.getElementById("analyze-spinner"),
   analyzeBtnText: document.getElementById("analyze-btn-text"),
   errorBanner: document.getElementById("error-banner"),
   skeletonLoader: document.getElementById("skeleton-loader"),
+
+  // Results
   resultsSection: document.getElementById("results-section"),
   runSummary: document.getElementById("run-summary"),
-  datasetLink: document.getElementById("dataset-link"),
   resultsTbody: document.getElementById("results-tbody"),
   downloadCsvBtn: document.getElementById("download-csv-btn"),
   downloadXlsxBtn: document.getElementById("download-xlsx-btn"),
   downloadJsonBtn: document.getElementById("download-json-btn"),
+
+  // Cache / History
   loadCacheBtn: document.getElementById("load-cache-btn"),
   cacheSection: document.getElementById("cache-section"),
   cacheEmpty: document.getElementById("cache-empty"),
@@ -65,11 +99,49 @@ const el = {
   clearHoldProgress: document.getElementById("clear-hold-progress"),
   clearCacheLabel: document.getElementById("clear-cache-label"),
   closeCacheBtn: document.getElementById("close-cache-btn"),
+
+  // Admin API Keys View
+  adminKeysView: document.getElementById("admin-keys-view"),
+  adminBackWorkbenchBtn: document.getElementById("admin-back-workbench-btn"),
+  adminStatTotal: document.getElementById("admin-stat-total"),
+  adminStatActive: document.getElementById("admin-stat-active"),
+  adminStatMonth: document.getElementById("admin-stat-month"),
+  addKeyForm: document.getElementById("add-key-form"),
+  newKeyName: document.getElementById("new-key-name"),
+  newKeySecret: document.getElementById("new-key-secret"),
+  toggleNewKeyBtn: document.getElementById("toggle-new-key-btn"),
+  newKeyStartDate: document.getElementById("new-key-start-date"),
+  newKeyLimit: document.getElementById("new-key-limit"),
+  newKeyActive: document.getElementById("new-key-active"),
+  addKeySubmitBtn: document.getElementById("add-key-submit-btn"),
+  addKeyError: document.getElementById("add-key-error"),
+  refreshKeysBtn: document.getElementById("refresh-keys-btn"),
+  adminKeysEmpty: document.getElementById("admin-keys-empty"),
+  adminKeysList: document.getElementById("admin-keys-list"),
+
+  // Modals
   detailModal: document.getElementById("detail-modal"),
   modalTitle: document.getElementById("modal-title"),
   modalBody: document.getElementById("modal-body"),
   copyJsonBtn: document.getElementById("copy-json-btn"),
   closeModalBtn: document.getElementById("close-modal-btn"),
+
+  switchKeyModal: document.getElementById("switch-key-modal"),
+  switchKeyBody: document.getElementById("switch-key-body"),
+  closeSwitchModalBtn: document.getElementById("close-switch-modal-btn"),
+
+  editKeyModal: document.getElementById("edit-key-modal"),
+  closeEditModalBtn: document.getElementById("close-edit-modal-btn"),
+  editKeyForm: document.getElementById("edit-key-form"),
+  editKeyId: document.getElementById("edit-key-id"),
+  editKeyName: document.getElementById("edit-key-name"),
+  editKeySecret: document.getElementById("edit-key-secret"),
+  editKeyStartDate: document.getElementById("edit-key-start-date"),
+  editKeyLimit: document.getElementById("edit-key-limit"),
+  editKeySaveBtn: document.getElementById("edit-key-save-btn"),
+  editKeyCancelBtn: document.getElementById("edit-key-cancel-btn"),
+  editKeyError: document.getElementById("edit-key-error"),
+
   toast: document.getElementById("toast"),
   steps: [
     document.getElementById("step-1"),
@@ -78,6 +150,10 @@ const el = {
     document.getElementById("step-4"),
   ],
 };
+
+function isAdminUser() {
+  return state.user?.role === "admin";
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -94,6 +170,15 @@ function sanitizeHttpUrl(rawUrl, fallback = "#") {
     // reject non-HTTP(S) URIs
   }
   return fallback;
+}
+
+function normalizeUrlClient(rawUrl) {
+  const m = String(rawUrl || "").match(/linkedin\.com\/in\/([^/?#,\s"';<>]+)/i);
+  return m ? `https://www.linkedin.com/in/${m[1].toLowerCase()}` : "";
+}
+
+function formatNum(n) {
+  return Number(n || 0).toLocaleString("en-US");
 }
 
 function showToast(message) {
@@ -113,21 +198,181 @@ function shakeElement(target) {
   target.classList.add("shake");
 }
 
+function showError(message, targetEl = null) {
+  el.errorBanner.textContent = message;
+  el.errorBanner.classList.remove("hidden");
+  if (targetEl) {
+    shakeElement(targetEl);
+    targetEl.focus?.();
+  }
+}
+
+function clearError() {
+  el.errorBanner.textContent = "";
+  el.errorBanner.classList.add("hidden");
+}
+
+function createExternalLink(href, label) {
+  const a = document.createElement("a");
+  a.href = sanitizeHttpUrl(href, "#");
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.className = "text-link";
+  a.textContent = label;
+  return a;
+}
+
+function createTextCell(text, className = "") {
+  const td = document.createElement("td");
+  if (className) td.className = className;
+  td.textContent = text;
+  return td;
+}
+
+function buildProgressBar(value, max, extraClass = "") {
+  const bar = document.createElement("progress");
+  const safeMax = Math.max(1, Number(max) || 5000);
+  const safeVal = Math.min(safeMax, Math.max(0, Number(value) || 0));
+  bar.className = `usage-progress ${extraClass}`.trim();
+  if (safeVal >= safeMax) {
+    bar.classList.add("is-full");
+  } else if (safeVal >= safeMax * 0.85) {
+    bar.classList.add("is-warn");
+  }
+  bar.max = safeMax;
+  bar.value = safeVal;
+  bar.setAttribute("aria-label", `${safeVal} of ${safeMax} used`);
+  return bar;
+}
+
+/* ============================================================
+   Role-Aware Quota Banner & Active Key Bar
+   ============================================================ */
+function updateQuotaUI(payload = null) {
+  if (payload) {
+    state.health = { ...(state.health || {}), ...payload };
+  }
+  const h = state.health || {};
+  const admin = isAdminUser();
+  const limitReached = Boolean(h.extraction_limit_reached);
+  const unavailable = Boolean(h.extraction_unavailable);
+  const activeKey = admin ? h.active_key_summary || null : null;
+
+  // Header Admin tab visibility
+  el.navAdminKeysBtn.classList.toggle("hidden", !admin);
+
+  // Compact Active Key Bar (ADMIN ONLY)
+  if (admin && activeKey) {
+    el.adminActiveKeyBar.classList.remove("hidden");
+    el.wbActiveKeyName.textContent = activeKey.name;
+    el.wbActiveKeyUsage.textContent = `${formatNum(activeKey.total_used)} / ${formatNum(activeKey.monthly_limit)}`;
+    el.wbActiveKeyProgress.max = Math.max(1, activeKey.monthly_limit);
+    el.wbActiveKeyProgress.value = Math.min(activeKey.monthly_limit, activeKey.total_used);
+    el.wbActiveKeyProgress.classList.toggle("is-full", activeKey.limit_reached);
+    el.wbActiveKeyProgress.classList.toggle("is-warn", activeKey.near_limit);
+  } else if (admin && !activeKey) {
+    el.adminActiveKeyBar.classList.remove("hidden");
+    el.wbActiveKeyName.textContent = "No active key";
+    el.wbActiveKeyUsage.textContent = "Add a key to begin";
+    el.wbActiveKeyProgress.max = 100;
+    el.wbActiveKeyProgress.value = 0;
+    el.wbActiveKeyProgress.classList.remove("is-full", "is-warn");
+  } else {
+    el.adminActiveKeyBar.classList.add("hidden");
+  }
+
+  // Warning Banner (Role-aware)
+  el.limitWarningBanner.classList.remove("is-near");
+  el.bannerSwitchKeyBtn.classList.add("hidden");
+
+  if (limitReached) {
+    el.limitWarningBanner.classList.remove("hidden");
+    if (admin && activeKey) {
+      el.limitBannerTitle.textContent = `Monthly limit reached for "${activeKey.name}"`;
+      el.limitBannerText.textContent = `${formatNum(activeKey.total_used)} / ${formatNum(activeKey.monthly_limit)} profiles used. Switch to another API key immediately to avoid penalties.`;
+      el.bannerSwitchKeyBtn.classList.remove("hidden");
+    } else {
+      // Strictly neutral message for normal users (zero provider/key/count leakage)
+      el.limitBannerTitle.textContent = "Monthly extraction limit reached";
+      el.limitBannerText.textContent = "New extractions are paused. Please contact your administrator to continue.";
+    }
+  } else if (admin && activeKey && activeKey.near_limit) {
+    el.limitWarningBanner.classList.remove("hidden");
+    el.limitWarningBanner.classList.add("is-near");
+    el.limitBannerTitle.textContent = `Approaching monthly limit for "${activeKey.name}"`;
+    el.limitBannerText.textContent = `${formatNum(activeKey.total_used)} / ${formatNum(activeKey.monthly_limit)} used (${activeKey.percent_used}%). ${formatNum(activeKey.remaining)} remaining before pause.`;
+    el.bannerSwitchKeyBtn.classList.remove("hidden");
+  } else if (unavailable && admin) {
+    el.limitWarningBanner.classList.remove("hidden");
+    el.limitWarningBanner.classList.add("is-near");
+    el.limitBannerTitle.textContent = "No active API key configured";
+    el.limitBannerText.textContent = "Open API Keys to add and activate a key before running extractions.";
+    el.bannerSwitchKeyBtn.classList.remove("hidden");
+  } else if (unavailable && !admin) {
+    el.limitWarningBanner.classList.remove("hidden");
+    el.limitBannerTitle.textContent = "Service temporarily paused";
+    el.limitBannerText.textContent = "Please contact your administrator to enable extractions.";
+  } else {
+    el.limitWarningBanner.classList.add("hidden");
+  }
+}
+
+/* ============================================================
+   Navigation & Auth Gate
+   ============================================================ */
+function setView(viewName) {
+  const safeView = viewName === "admin-keys" && isAdminUser() ? "admin-keys" : "workbench";
+  state.activeView = safeView;
+  el.workbench.classList.toggle("hidden", safeView !== "workbench" || !state.user);
+  el.adminKeysView.classList.toggle("hidden", safeView !== "admin-keys" || !state.user);
+  el.navWorkbenchBtn.classList.toggle("is-active", safeView === "workbench");
+  el.navAdminKeysBtn.classList.toggle("is-active", safeView === "admin-keys");
+
+  if (safeView === "admin-keys") {
+    loadAdminKeys();
+  }
+}
+
 function applyAuthGate(user) {
   state.user = user || null;
   const signedIn = Boolean(state.user);
 
   el.authGate.classList.toggle("hidden", signedIn);
-  el.workbench.classList.toggle("hidden", !signedIn);
   el.headerUserControls.classList.toggle("hidden", !signedIn);
 
   if (signedIn) {
-    el.headerUserEmail.textContent = state.user.email;
+    el.headerUserEmail.textContent = isAdminUser() ? `${state.user.email} (Admin)` : state.user.email;
     el.authError.classList.add("hidden");
+    setView("workbench");
+    updateQuotaUI();
   } else {
+    el.workbench.classList.add("hidden");
+    el.adminKeysView.classList.add("hidden");
     el.resultsSection.classList.add("hidden");
     el.cacheSection.classList.add("hidden");
+    el.navAdminKeysBtn.classList.add("hidden");
     state.lastResult = null;
+    state.adminKeys = [];
+  }
+}
+
+async function fetchHealth() {
+  try {
+    const res = await fetch("/api/health", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    state.health = data;
+    applyAuthGate(data.authenticated ? data.user : null);
+    if (data.authenticated) {
+      el.cacheCountPill.textContent = `Saved: ${data.cached_profiles_count}`;
+      updateQuotaUI(data);
+    }
+    updateStepper();
+  } catch {
+    applyAuthGate(null);
   }
 }
 
@@ -158,17 +403,11 @@ async function handleAuthSubmit(event) {
     el.authPassword.value = "";
     state.health = {
       ...(state.health || {}),
-      authenticated: true,
-      user: data.user,
-      cached_profiles_count:
-        typeof data.cached_profiles_count === "number" ? data.cached_profiles_count : 0,
-      server_token_configured: Boolean(data.server_token_configured),
+      ...data,
     };
     applyAuthGate(data.user);
-    el.cacheCountPill.textContent = `Saved: ${state.health.cached_profiles_count}`;
-    el.tokenOptionalHint.textContent = state.health.server_token_configured
-      ? "(optional)"
-      : "(required for uncached profiles)";
+    el.cacheCountPill.textContent = `Saved: ${data.cached_profiles_count ?? 0}`;
+    updateQuotaUI(data);
     updateStepper();
     showToast("Signed in");
   } catch (err) {
@@ -182,94 +421,219 @@ async function handleAuthSubmit(event) {
 
 async function handleLogout() {
   await fetch("/api/auth?action=logout", { method: "POST" });
-  sessionStorage.removeItem(STORAGE_KEY);
-  el.apifyToken.value = "";
-  el.rememberToken.checked = false;
-  el.forgetTokenBtn.classList.add("hidden");
-  el.tokenVerifyStatus.textContent = "";
   el.authEmail.value = "";
   el.authPassword.value = "";
+  state.inputMetaByUrl = {};
+  state.uploadedRows = [];
+  state.uploadedFileName = "";
   applyAuthGate(null);
   showToast("Signed out");
 }
 
+/* ============================================================
+   Input Modes: Manual Multi-Row & XLSX/CSV Upload
+   ============================================================ */
+function setInputMode(mode) {
+  state.inputMode = mode === "upload" ? "upload" : "manual";
+  const isManual = state.inputMode === "manual";
+  el.tabManualBtn.classList.toggle("is-active", isManual);
+  el.tabManualBtn.setAttribute("aria-selected", String(isManual));
+  el.tabUploadBtn.classList.toggle("is-active", !isManual);
+  el.tabUploadBtn.setAttribute("aria-selected", String(!isManual));
+  el.panelManual.classList.toggle("hidden", !isManual);
+  el.panelUpload.classList.toggle("hidden", isManual);
+  clearError();
+  updateStepper();
+}
+
+function getManualValidEntries() {
+  const seen = new Set();
+  const entries = [];
+  for (const row of state.manualRows) {
+    const norm = normalizeUrlClient(row.url);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    entries.push({
+      url: norm,
+      email: String(row.email || "").trim(),
+      firstName: "",
+      lastName: "",
+      company: "",
+    });
+  }
+  return entries;
+}
+
+function updateUrlCountHint() {
+  const validCount = getManualValidEntries().length;
+  el.urlCountHint.textContent =
+    validCount === 1 ? "1 profile URL ready" : `${validCount} profile URLs ready`;
+  updateStepper();
+}
+
+function renderManualRows() {
+  el.manualRowsContainer.replaceChildren();
+  const canRemove = state.manualRows.length > 1;
+
+  for (const row of state.manualRows) {
+    const wrap = document.createElement("div");
+    wrap.className = "manual-row";
+
+    const emailInput = document.createElement("input");
+    emailInput.type = "email";
+    emailInput.placeholder = "person@company.com";
+    emailInput.value = row.email;
+    emailInput.setAttribute("aria-label", "Email address");
+    emailInput.addEventListener("input", () => {
+      row.email = emailInput.value;
+    });
+
+    const urlInput = document.createElement("input");
+    urlInput.type = "text";
+    urlInput.placeholder = "https://www.linkedin.com/in/username";
+    urlInput.value = row.url;
+    urlInput.setAttribute("aria-label", "LinkedIn profile URL");
+    urlInput.addEventListener("input", () => {
+      row.url = urlInput.value;
+      updateUrlCountHint();
+    });
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "row-remove-btn";
+    removeBtn.textContent = "×";
+    removeBtn.disabled = !canRemove;
+    removeBtn.setAttribute("aria-label", "Remove row");
+    removeBtn.addEventListener("click", () => {
+      state.manualRows = state.manualRows.filter((r) => r.id !== row.id);
+      if (state.manualRows.length === 0) {
+        state.manualRows.push({ id: state.nextRowId++, email: "", url: "" });
+      }
+      renderManualRows();
+      updateUrlCountHint();
+    });
+
+    wrap.append(emailInput, urlInput, removeBtn);
+    el.manualRowsContainer.appendChild(wrap);
+  }
+  updateUrlCountHint();
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Could not read selected file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderUploadPreview() {
+  const hasRows = state.uploadedRows.length > 0;
+  el.clearUploadBtn.classList.toggle("hidden", !hasRows);
+  el.uploadSummary.classList.toggle("hidden", !hasRows);
+  el.uploadPreviewWrap.classList.toggle("hidden", !hasRows);
+  if (!hasRows) {
+    el.uploadPreviewTbody.replaceChildren();
+    return;
+  }
+
+  el.uploadSummaryText.textContent = `${state.uploadedFileName}: ${state.uploadedRows.length} profile${state.uploadedRows.length === 1 ? "" : "s"} ready`;
+  el.uploadPreviewTbody.replaceChildren();
+
+  const previewLimit = Math.min(state.uploadedRows.length, 25);
+  for (let i = 0; i < previewLimit; i += 1) {
+    const r = state.uploadedRows[i];
+    const tr = document.createElement("tr");
+    const name = [r.firstName, r.lastName].filter(Boolean).join(" ") || "—";
+    tr.append(
+      createTextCell(String(i + 1), "num"),
+      createTextCell(r.email || "—"),
+      createTextCell(name),
+      createTextCell(r.company || "—"),
+      createTextCell(r.url)
+    );
+    el.uploadPreviewTbody.appendChild(tr);
+  }
+  if (state.uploadedRows.length > previewLimit) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.className = "muted";
+    td.textContent = `…and ${state.uploadedRows.length - previewLimit} more rows imported.`;
+    tr.appendChild(td);
+    el.uploadPreviewTbody.appendChild(tr);
+  }
+}
+
+async function handleSheetFile(file) {
+  if (!file) return;
+  clearError();
+
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith(".xlsx") && !lower.endsWith(".csv")) {
+    showError("Please upload an .xlsx or .csv file.");
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    showError("File exceeds the 2 MB maximum size.");
+    return;
+  }
+
+  try {
+    const contentBase64 = await fileToBase64(file);
+    const res = await fetch("/api/parse-upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: file.name,
+        content_base64: contentBase64,
+      }),
+    });
+    const data = await res.json();
+    if (res.status === 401) {
+      applyAuthGate(null);
+      return;
+    }
+    if (!res.ok) {
+      throw new Error(data.detail || "Could not parse uploaded file.");
+    }
+
+    state.uploadedRows = data.rows || [];
+    state.uploadedFileName = file.name;
+    el.uploadSkippedText.textContent =
+      data.skipped_count > 0 ? `${data.skipped_count} row(s) skipped (missing URL)` : "";
+    renderUploadPreview();
+    updateStepper();
+    showToast(`Imported ${state.uploadedRows.length} profile(s)`);
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+/* ============================================================
+   Stepper & Extraction Flow
+   ============================================================ */
 function updateStepper() {
-  const hasToken =
-    Boolean(el.apifyToken.value.trim()) ||
-    Boolean(state.health?.server_token_configured);
-  const hasUrls = parseUrls(el.urlsInput.value).some((u) =>
-    /linkedin\.com\/in\/[^/?#]+/i.test(u)
-  );
+  const inputCount =
+    state.inputMode === "upload" ? state.uploadedRows.length : getManualValidEntries().length;
   const hasResults = Boolean(state.lastResult?.profiles?.length);
 
   let activeIndex = 0;
-  if (hasToken) activeIndex = 1;
-  if (hasToken && hasUrls) activeIndex = 2;
-  if (state.isAnalyzing) activeIndex = 2;
+  if (inputCount > 0) activeIndex = 1;
+  if (state.isAnalyzing) activeIndex = 1;
   if (hasResults && !state.isAnalyzing) activeIndex = 3;
 
   el.steps.forEach((stepEl, idx) => {
     if (!stepEl) return;
-    stepEl.classList.toggle("is-done", idx < activeIndex || (idx === 3 && hasResults && !state.isAnalyzing));
-    stepEl.classList.toggle("is-active", idx === activeIndex && !(idx === 3 && hasResults && !state.isAnalyzing));
+    const isDone = idx < activeIndex || (hasResults && !state.isAnalyzing && idx <= 3);
+    stepEl.classList.toggle("is-done", isDone);
+    stepEl.classList.toggle("is-active", !isDone && idx === activeIndex);
   });
-}
-
-function loadSavedToken() {
-  localStorage.removeItem(STORAGE_KEY);
-  const saved = sessionStorage.getItem(STORAGE_KEY);
-  if (saved) {
-    el.apifyToken.value = saved;
-    el.rememberToken.checked = true;
-    el.forgetTokenBtn.classList.remove("hidden");
-  }
-}
-
-function syncSavedToken() {
-  const token = el.apifyToken.value.trim();
-  if (el.rememberToken.checked && token) {
-    sessionStorage.setItem(STORAGE_KEY, token);
-    el.forgetTokenBtn.classList.remove("hidden");
-  } else if (!el.rememberToken.checked) {
-    sessionStorage.removeItem(STORAGE_KEY);
-    el.forgetTokenBtn.classList.add("hidden");
-  }
-  updateStepper();
-}
-
-function parseUrls(rawText) {
-  return rawText
-    .split(/[\r\n,;\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function updateUrlCountHint() {
-  const tokens = parseUrls(el.urlsInput.value);
-  const validCount = tokens.filter((u) => /linkedin\.com\/in\/[^/?#]+/i.test(u)).length;
-  const invalidCount = tokens.length - validCount;
-  if (tokens.length === 0) {
-    el.urlCountHint.textContent = "0 profile URLs detected";
-  } else if (invalidCount > 0) {
-    el.urlCountHint.textContent = `${validCount} valid · ${invalidCount} invalid`;
-  } else {
-    el.urlCountHint.textContent = `${validCount} profile URL${validCount === 1 ? "" : "s"} ready`;
-  }
-  updateStepper();
-}
-
-function showError(message, targetEl = null) {
-  el.errorBanner.textContent = message;
-  el.errorBanner.classList.remove("hidden");
-  if (targetEl) {
-    shakeElement(targetEl);
-    targetEl.focus();
-  }
-}
-
-function clearError() {
-  el.errorBanner.textContent = "";
-  el.errorBanner.classList.add("hidden");
 }
 
 function setLoading(loading, label = "Extracting…") {
@@ -280,85 +644,55 @@ function setLoading(loading, label = "Extracting…") {
   updateStepper();
 }
 
-function createExternalLink(href, label) {
-  const a = document.createElement("a");
-  a.href = sanitizeHttpUrl(href, "#");
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  a.className = "text-link";
-  a.textContent = label;
-  return a;
+function buildInputPayload() {
+  const rows =
+    state.inputMode === "upload" ? state.uploadedRows : getManualValidEntries();
+  const urls = rows.map((r) => r.url);
+  const inputMeta = {};
+  for (const r of rows) {
+    inputMeta[r.url] = {
+      email: r.email || "",
+      firstName: r.firstName || "",
+      lastName: r.lastName || "",
+      company: r.company || "",
+    };
+  }
+  return { urls, inputMeta };
 }
 
-function createTextCell(text, className = "") {
-  const td = document.createElement("td");
-  if (className) td.className = className;
-  td.textContent = text;
-  return td;
-}
+function mergeOrderedResults(startData, pollData) {
+  const byUrl = new Map();
+  const flatByUrl = new Map();
 
-async function fetchHealth() {
-  try {
-    const res = await fetch("/api/health", {
-      cache: "no-store",
-      credentials: "same-origin",
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    state.health = data;
-    applyAuthGate(data.authenticated ? data.user : null);
+  (startData.cached_profiles || []).forEach((p, i) => {
+    byUrl.set(p.normalized_url, p);
+    flatByUrl.set(p.normalized_url, (startData.flattened_cached_profiles || [])[i] || {});
+  });
+  (pollData.scraped_profiles || []).forEach((p, i) => {
+    byUrl.set(p.normalized_url, p);
+    flatByUrl.set(p.normalized_url, (pollData.flattened_scraped_profiles || [])[i] || {});
+  });
 
-    if (data.authenticated) {
-      el.cacheCountPill.textContent = `Saved: ${data.cached_profiles_count}`;
-      el.tokenOptionalHint.textContent = data.server_token_configured
-        ? "(optional)"
-        : "(required for uncached profiles)";
+  const profiles = [];
+  const flattened_profiles = [];
+  for (const normUrl of startData.ordered_urls || []) {
+    if (byUrl.has(normUrl)) {
+      profiles.push(byUrl.get(normUrl));
+      flattened_profiles.push(flatByUrl.get(normUrl));
     }
-    updateStepper();
-  } catch {
-    applyAuthGate(null);
-  }
-}
-
-async function handleVerifyToken() {
-  const token = el.apifyToken.value.trim();
-  if (!token) {
-    el.tokenVerifyStatus.textContent = "Paste an Apify token first.";
-    el.tokenVerifyStatus.className = "status-err";
-    shakeElement(el.apifyToken);
-    el.apifyToken.focus();
-    return;
   }
 
-  el.verifyTokenBtn.disabled = true;
-  el.tokenVerifyStatus.textContent = "Verifying…";
-  el.tokenVerifyStatus.className = "muted";
-
-  try {
-    const res = await fetch("/api/verify-token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ apify_token: token }),
-    });
-    const data = await res.json();
-    if (res.status === 401 && /sign in/i.test(data.detail || "")) {
-      applyAuthGate(null);
-      throw new Error(data.detail || "Session expired. Please sign in.");
-    }
-    if (!res.ok) {
-      throw new Error(data.detail || "Invalid Apify token.");
-    }
-    el.tokenVerifyStatus.textContent = `Verified: @${data.username || "user"}`;
-    el.tokenVerifyStatus.className = "status-ok";
-    syncSavedToken();
-    showToast("Apify token verified");
-  } catch (err) {
-    el.tokenVerifyStatus.textContent = err.message;
-    el.tokenVerifyStatus.className = "status-err";
-    shakeElement(el.apifyToken);
-  } finally {
-    el.verifyTokenBtn.disabled = false;
-  }
+  return {
+    profiles,
+    flattened_profiles,
+    cached_count: (startData.cached_profiles || []).length,
+    scraped_count: (pollData.scraped_profiles || []).length,
+    missing_urls: pollData.missing_urls || [],
+    cached_profiles_count:
+      typeof pollData.cached_profiles_count === "number"
+        ? pollData.cached_profiles_count
+        : startData.cached_profiles_count,
+  };
 }
 
 function openDetailModal(title, flatProfile, rawProfile) {
@@ -403,14 +737,6 @@ function renderResults(result) {
   }
   el.runSummary.textContent = summaryParts.join(" · ");
 
-  const safeDatasetUrl = sanitizeHttpUrl(result.dataset_url, "");
-  if (safeDatasetUrl) {
-    el.datasetLink.href = safeDatasetUrl;
-    el.datasetLink.classList.remove("hidden");
-  } else {
-    el.datasetLink.classList.add("hidden");
-  }
-
   el.resultsTbody.replaceChildren();
   result.profiles.forEach((profile, idx) => {
     const serverFlat = result.flattened_profiles[idx] || {};
@@ -420,6 +746,7 @@ function renderResults(result) {
     const uploadedCompany = meta.company || "";
     const email = meta.email || serverFlat["Email"] || "";
     const companyCol = uploadedCompany || serverFlat["Company"] || currentCompany;
+
     let scrapStatus = serverFlat["Scrap Status"] || "Scrapped successfully";
     if (uploadedCompany && currentCompany) {
       const nUp = uploadedCompany.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -447,12 +774,16 @@ function renderResults(result) {
     const nameTd = document.createElement("td");
     const nameStrong = document.createElement("strong");
     nameStrong.textContent = rowObj["Full Name"] || profile.slug || "Unknown";
-    nameTd.append(nameStrong, document.createElement("br"), createExternalLink(safeProfileUrl, "LinkedIn URL"));
+    nameTd.append(
+      nameStrong,
+      document.createElement("br"),
+      createExternalLink(safeProfileUrl, "LinkedIn URL")
+    );
 
     const statusTd = document.createElement("td");
     const badge = document.createElement("span");
     const matched = /matches|success/i.test(rowObj["Scrap Status"]);
-    badge.className = matched ? "badge badge-cache" : "badge badge-apify";
+    badge.className = matched ? "badge badge-cache" : "badge badge-warn";
     badge.textContent = rowObj["Scrap Status"];
     statusTd.appendChild(badge);
 
@@ -490,61 +821,26 @@ function renderResults(result) {
   updateStepper();
 }
 
-function mergeOrderedResults(startData, pollData) {
-  const byUrl = new Map();
-  const flatByUrl = new Map();
-
-  (startData.cached_profiles || []).forEach((p, i) => {
-    byUrl.set(p.normalized_url, p);
-    flatByUrl.set(p.normalized_url, (startData.flattened_cached_profiles || [])[i] || {});
-  });
-
-  (pollData.scraped_profiles || []).forEach((p, i) => {
-    byUrl.set(p.normalized_url, p);
-    flatByUrl.set(p.normalized_url, (pollData.flattened_scraped_profiles || [])[i] || {});
-  });
-
-  const profiles = [];
-  const flattened_profiles = [];
-  for (const normUrl of startData.ordered_urls || []) {
-    if (byUrl.has(normUrl)) {
-      profiles.push(byUrl.get(normUrl));
-      flattened_profiles.push(flatByUrl.get(normUrl));
-    }
-  }
-
-  return {
-    profiles,
-    flattened_profiles,
-    cached_count: (startData.cached_profiles || []).length,
-    scraped_count: (pollData.scraped_profiles || []).length,
-    missing_urls: pollData.missing_urls || [],
-    dataset_url: pollData.dataset_url || startData.dataset_url || null,
-    cached_profiles_count:
-      typeof pollData.cached_profiles_count === "number"
-        ? pollData.cached_profiles_count
-        : startData.cached_profiles_count,
-  };
-}
-
 async function handleAnalyze(event) {
   event.preventDefault();
   clearError();
-  syncSavedToken();
 
-  const urls = parseUrls(el.urlsInput.value);
+  const { urls, inputMeta } = buildInputPayload();
   if (urls.length === 0) {
-    showError("Paste at least one LinkedIn profile URL.", el.urlsInput);
+    showError(
+      state.inputMode === "upload"
+        ? "Upload an .xlsx or .csv file containing LinkedIn profile URLs."
+        : "Enter at least one valid LinkedIn profile URL.",
+      state.inputMode === "upload" ? el.uploadDropzone : el.manualRowsContainer
+    );
     return;
   }
 
-  const apifyToken = el.apifyToken.value.trim();
+  state.inputMetaByUrl = inputMeta;
   setLoading(true, "Checking cache…");
 
   const skeletonTimer = setTimeout(() => {
-    if (state.isAnalyzing) {
-      el.skeletonLoader.classList.remove("hidden");
-    }
+    if (state.isAnalyzing) el.skeletonLoader.classList.remove("hidden");
   }, 320);
 
   try {
@@ -553,10 +849,7 @@ async function handleAnalyze(event) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         urls,
-        apify_token: apifyToken,
-        scrape_company: el.scrapeCompany.checked,
-        find_contacts: el.findContacts.checked,
-        contact_compass_token: el.compassToken.value.trim(),
+        input_metadata: inputMeta,
         bypass_cache: el.bypassCache.checked,
       }),
     });
@@ -567,9 +860,13 @@ async function handleAnalyze(event) {
       return;
     }
     if (!startRes.ok) {
-      const target = /BYOK|token/i.test(startData.detail || "") ? el.apifyToken : el.urlsInput;
-      throw Object.assign(new Error(startData.detail || "Failed to start extraction."), { target });
+      if (startRes.status === 429) {
+        await fetchHealthQuietly();
+      }
+      throw new Error(startData.detail || "Failed to start extraction.");
     }
+
+    updateQuotaUI(startData);
 
     if (!startData.run_id) {
       renderResults(
@@ -589,7 +886,6 @@ async function handleAnalyze(event) {
           scraped_profiles: [],
           flattened_scraped_profiles: [],
           missing_urls: [],
-          dataset_url: startData.dataset_url,
         })
       );
     }
@@ -600,7 +896,7 @@ async function handleAnalyze(event) {
       setLoading(true, `Extracting (${elapsedSec}s)…`);
 
       if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
-        throw new Error("Timed out waiting for extraction.");
+        throw new Error("Timed out waiting for extraction to complete.");
       }
 
       await sleep(POLL_INTERVAL_MS);
@@ -611,7 +907,7 @@ async function handleAnalyze(event) {
         body: JSON.stringify({
           run_id: startData.run_id,
           uncached_urls: startData.uncached_urls,
-          apify_token: apifyToken,
+          input_metadata: inputMeta,
         }),
       });
 
@@ -621,17 +917,18 @@ async function handleAnalyze(event) {
         return;
       }
       if (!statusRes.ok) {
-        throw new Error(pollData.detail || "Failed while checking run status.");
+        throw new Error(pollData.detail || "Failed while checking extraction status.");
       }
 
       if (pollData.status === "SUCCEEDED") {
+        updateQuotaUI(pollData);
         renderResults(mergeOrderedResults(startData, pollData));
         showToast("Profiles extracted");
         break;
       }
     }
   } catch (err) {
-    showError(err.message, err.target || null);
+    showError(err.message);
   } finally {
     clearTimeout(skeletonTimer);
     el.skeletonLoader.classList.add("hidden");
@@ -639,6 +936,21 @@ async function handleAnalyze(event) {
   }
 }
 
+async function fetchHealthQuietly() {
+  try {
+    const res = await fetch("/api/health", { cache: "no-store", credentials: "same-origin" });
+    if (res.ok) {
+      const data = await res.json();
+      updateQuotaUI(data);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/* ============================================================
+   Exports & History
+   ============================================================ */
 async function handleDownloadExport(format = "csv") {
   if (!state.lastResult || !state.lastResult.profiles.length) return;
   const res = await fetch("/api/export-csv", {
@@ -668,35 +980,6 @@ async function handleDownloadExport(format = "csv") {
   a.remove();
   URL.revokeObjectURL(url);
   showToast(format === "xlsx" ? "Excel (.xlsx) downloaded" : "CSV downloaded");
-}
-
-function parseCsvLine(line) {
-  const out = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      out.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur.trim());
-  return out;
-}
-
-function normalizeUrlClient(rawUrl) {
-  const m = String(rawUrl || "").match(/linkedin\.com\/in\/([^/?#,\s"';<>]+)/i);
-  return m ? `https://www.linkedin.com/in/${m[1].toLowerCase()}` : "";
 }
 
 function handleDownloadJson() {
@@ -800,11 +1083,9 @@ function initHoldToClear() {
     label.textContent = "Keep holding…";
     timer = setTimeout(executeClear, HOLD_CLEAR_MS);
   });
-
   btn.addEventListener("pointerup", cancelHold);
   btn.addEventListener("pointerleave", cancelHold);
   btn.addEventListener("pointercancel", cancelHold);
-
   btn.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -821,124 +1102,395 @@ function initHoldToClear() {
   });
 }
 
-el.authForm.addEventListener("submit", handleAuthSubmit);
-el.logoutBtn.addEventListener("click", handleLogout);
+/* ============================================================
+   Admin-Only API Key Management & Switch Key Modal
+   ============================================================ */
+function todayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
 
-el.toggleTokenBtn.addEventListener("click", () => {
-  const isPass = el.apifyToken.type === "password";
-  el.apifyToken.type = isPass ? "text" : "password";
-  el.toggleTokenBtn.textContent = isPass ? "Hide" : "Show";
-});
-
-el.verifyTokenBtn.addEventListener("click", handleVerifyToken);
-el.rememberToken.addEventListener("change", syncSavedToken);
-el.apifyToken.addEventListener("input", () => {
-  el.tokenVerifyStatus.textContent = "";
-  syncSavedToken();
-});
-el.forgetTokenBtn.addEventListener("click", () => {
-  sessionStorage.removeItem(STORAGE_KEY);
-  localStorage.removeItem(STORAGE_KEY);
-  el.apifyToken.value = "";
-  el.rememberToken.checked = false;
-  el.forgetTokenBtn.classList.add("hidden");
-  el.tokenVerifyStatus.textContent = "Saved token removed.";
-  el.tokenVerifyStatus.className = "muted";
-  updateStepper();
-  showToast("Token forgotten");
-});
-
-el.findContacts.addEventListener("change", () => {
-  el.compassGroup.classList.toggle("hidden", !el.findContacts.checked);
-});
-
-el.sampleBtn.addEventListener("click", () => {
-  el.urlsInput.value = [
-    "https://www.linkedin.com/in/williamhgates/",
-    "https://www.linkedin.com/in/satyanadella/",
-    "https://www.linkedin.com/in/sundarpichai",
-  ].join("\n");
-  updateUrlCountHint();
-  showToast("Sample URLs loaded");
-});
-
-el.urlFileInput.addEventListener("change", async (event) => {
-  const file = event.target.files?.[0];
-  if (!file) return;
-  const text = await file.text();
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  const extractedUrls = [];
-  const metaMap = {};
-
-  if (file.name.toLowerCase().endsWith(".csv") && lines.length >= 2) {
-    const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().trim());
-    const idxOf = (...names) => headers.findIndex((h) => names.includes(h));
-    const urlIdx = idxOf("linkedin url", "linkedin_url", "profile url", "url", "linkedin");
-    const emailIdx = idxOf("email", "work email", "email address");
-    const firstIdx = idxOf("first name", "firstname", "first_name");
-    const lastIdx = idxOf("last name", "lastname", "last_name");
-    const compIdx = idxOf("company", "company name", "current company");
-
-    if (urlIdx !== -1) {
-      for (let r = 1; r < lines.length; r += 1) {
-        const cols = parseCsvLine(lines[r]);
-        const norm = normalizeUrlClient(cols[urlIdx]);
-        if (!norm) continue;
-        extractedUrls.push(norm);
-        metaMap[norm] = {
-          email: emailIdx >= 0 ? cols[emailIdx] || "" : "",
-          firstName: firstIdx >= 0 ? cols[firstIdx] || "" : "",
-          lastName: lastIdx >= 0 ? cols[lastIdx] || "" : "",
-          company: compIdx >= 0 ? cols[compIdx] || "" : "",
-        };
-      }
+async function loadAdminKeys() {
+  if (!isAdminUser()) return;
+  try {
+    const res = await fetch("/api/admin-keys", { cache: "no-store", credentials: "same-origin" });
+    const data = await res.json();
+    if (res.status === 401) {
+      applyAuthGate(null);
+      return;
     }
-  }
-
-  if (extractedUrls.length === 0) {
-    const matches = text.match(/https?:\/\/(?:[\w-]+\.)?linkedin\.com\/in\/[^\s,"';<>]+/gi) || [];
-    for (const m of matches) {
-      const norm = normalizeUrlClient(m);
-      if (norm) extractedUrls.push(norm);
+    if (!res.ok) {
+      showToast(data.detail || "Could not load API keys");
+      return;
     }
+    state.adminKeys = data.keys || [];
+    el.adminStatTotal.textContent = String(state.adminKeys.length);
+    el.adminStatActive.textContent = data.active_key_summary?.name || "None";
+    el.adminStatMonth.textContent = data.current_month || "—";
+    if (!el.newKeyStartDate.value) {
+      el.newKeyStartDate.value = data.current_date || todayIsoDate();
+    }
+    updateQuotaUI({
+      active_key_summary: data.active_key_summary || null,
+      extraction_limit_reached: Boolean(data.active_key_summary?.limit_reached),
+      extraction_unavailable: !data.active_key_summary,
+      api_keys_count: state.adminKeys.length,
+    });
+    renderAdminKeysList();
+  } catch {
+    showToast("Failed to refresh API keys");
   }
+}
 
-  const uniqueUrls = Array.from(new Set(extractedUrls));
-  if (uniqueUrls.length === 0) {
-    showError("No LinkedIn profile URLs found in the uploaded file.", el.urlsInput);
+function createKeyStatusPill(k) {
+  const pill = document.createElement("span");
+  if (k.limit_reached) {
+    pill.className = "pill pill-danger";
+    pill.textContent = "Limit reached";
+  } else if (k.near_limit) {
+    pill.className = "pill pill-warn";
+    pill.textContent = "Near limit";
+  } else if (k.is_active) {
+    pill.className = "pill pill-ok";
+    pill.textContent = "Active";
+  } else {
+    pill.className = "pill";
+    pill.textContent = "Standby";
+  }
+  return pill;
+}
+
+function renderAdminKeysList() {
+  el.adminKeysList.replaceChildren();
+  const isEmpty = state.adminKeys.length === 0;
+  el.adminKeysEmpty.classList.toggle("hidden", !isEmpty);
+  if (isEmpty) return;
+
+  for (const k of state.adminKeys) {
+    const card = document.createElement("article");
+    card.className = k.is_active ? "key-card is-active" : "key-card";
+
+    const top = document.createElement("div");
+    top.className = "key-card-top";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "key-card-title";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = k.name;
+    titleWrap.append(nameEl, createKeyStatusPill(k));
+
+    if (k.is_active && k.limit_reached) {
+      const activeBadge = document.createElement("span");
+      activeBadge.className = "pill pill-dark";
+      activeBadge.textContent = "Currently selected";
+      titleWrap.appendChild(activeBadge);
+    }
+
+    const maskSpan = document.createElement("span");
+    maskSpan.className = "key-mono";
+    maskSpan.textContent = k.masked_key;
+
+    top.append(titleWrap, maskSpan);
+
+    // Usage bar
+    const usageBlock = document.createElement("div");
+    usageBlock.className = "key-usage-block";
+
+    const usageRow = document.createElement("div");
+    usageRow.className = "key-usage-row tabular";
+    const usedText = document.createElement("strong");
+    usedText.textContent = `${formatNum(k.total_used)} / ${formatNum(k.monthly_limit)} profiles (${k.percent_used}%)`;
+    const remainText = document.createElement("span");
+    remainText.className = "muted";
+    remainText.textContent = `Remaining: ${formatNum(k.remaining)} · Added: ${k.usage_start_date} · Month: ${k.usage_month}`;
+    usageRow.append(usedText, remainText);
+
+    usageBlock.append(buildProgressBar(k.total_used, k.monthly_limit), usageRow);
+
+    // Actions
+    const actions = document.createElement("div");
+    actions.className = "head-actions";
+
+    if (!k.is_active) {
+      const activateBtn = document.createElement("button");
+      activateBtn.type = "button";
+      activateBtn.className = "btn btn-primary btn-sm";
+      activateBtn.textContent = "Set active";
+      activateBtn.addEventListener("click", () => switchToApiKey(k.id));
+      actions.appendChild(activateBtn);
+    }
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-secondary btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openEditKeyModal(k));
+    actions.appendChild(editBtn);
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "btn btn-ghost btn-sm";
+    resetBtn.textContent = "Reset counter";
+    resetBtn.addEventListener("click", () => resetApiKeyCounter(k));
+    actions.appendChild(resetBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger btn-sm";
+    delBtn.textContent = "Delete";
+    delBtn.disabled = k.is_active && state.adminKeys.length > 1;
+    delBtn.addEventListener("click", () => deleteApiKey(k));
+    actions.appendChild(delBtn);
+
+    card.append(top, usageBlock, actions);
+    el.adminKeysList.appendChild(card);
+  }
+}
+
+async function handleAddKey(event) {
+  event.preventDefault();
+  el.addKeyError.classList.add("hidden");
+
+  const payload = {
+    name: el.newKeyName.value.trim(),
+    api_key: el.newKeySecret.value.trim(),
+    usage_start_date: el.newKeyStartDate.value || todayIsoDate(),
+    monthly_limit: Number.parseInt(el.newKeyLimit.value || "5000", 10),
+    set_active: el.newKeyActive.checked,
+  };
+
+  if (!payload.name || !payload.api_key) {
+    el.addKeyError.textContent = "Enter both a name tag and an API key.";
+    el.addKeyError.classList.remove("hidden");
+    shakeElement(el.addKeyForm);
     return;
   }
-  clearError();
-  state.inputMetaByUrl = metaMap;
-  el.urlsInput.value = uniqueUrls.join("\n");
-  updateUrlCountHint();
-  showToast(`Imported ${uniqueUrls.length} URL(s)`);
-});
 
-el.urlsInput.addEventListener("input", updateUrlCountHint);
-el.analyzeForm.addEventListener("submit", handleAnalyze);
-el.downloadCsvBtn.addEventListener("click", () => handleDownloadExport("csv"));
-if (el.downloadXlsxBtn) {
-  el.downloadXlsxBtn.addEventListener("click", () => handleDownloadExport("xlsx"));
-}
-el.downloadJsonBtn.addEventListener("click", handleDownloadJson);
-el.loadCacheBtn.addEventListener("click", loadCacheTable);
-el.closeCacheBtn.addEventListener("click", () => el.cacheSection.classList.add("hidden"));
-el.closeModalBtn.addEventListener("click", closeDetailModal);
-el.copyJsonBtn.addEventListener("click", async () => {
-  if (!state.activeModalRaw) return;
-  await navigator.clipboard.writeText(JSON.stringify(state.activeModalRaw, null, 2));
-  showToast("Copied profile JSON");
-});
-el.detailModal.addEventListener("click", (e) => {
-  if (e.target === el.detailModal) closeDetailModal();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && el.detailModal.classList.contains("is-open")) {
-    closeDetailModal();
+  el.addKeySubmitBtn.disabled = true;
+  try {
+    const res = await fetch("/api/admin-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not save API key.");
+
+    el.addKeyForm.reset();
+    el.newKeyStartDate.value = todayIsoDate();
+    el.newKeyLimit.value = "5000";
+    state.adminKeys = data.keys || [];
+    el.adminStatTotal.textContent = String(state.adminKeys.length);
+    el.adminStatActive.textContent = data.active_key_summary?.name || "None";
+    updateQuotaUI({
+      active_key_summary: data.active_key_summary || null,
+      extraction_limit_reached: Boolean(data.active_key_summary?.limit_reached),
+      extraction_unavailable: !data.active_key_summary,
+    });
+    renderAdminKeysList();
+    showToast(`Saved API key "${data.key.name}"`);
+  } catch (err) {
+    el.addKeyError.textContent = err.message;
+    el.addKeyError.classList.remove("hidden");
+  } finally {
+    el.addKeySubmitBtn.disabled = false;
   }
-});
+}
 
+async function switchToApiKey(id) {
+  const res = await fetch("/api/admin-keys", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, set_active: true }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.detail || "Could not switch key");
+    return;
+  }
+  state.adminKeys = data.keys || [];
+  el.adminStatActive.textContent = data.active_key_summary?.name || "None";
+  updateQuotaUI({
+    active_key_summary: data.active_key_summary || null,
+    extraction_limit_reached: Boolean(data.active_key_summary?.limit_reached),
+    extraction_unavailable: !data.active_key_summary,
+  });
+  renderAdminKeysList();
+  closeSwitchKeyModal();
+  showToast(`Switched active key to "${data.active_key_summary?.name || "key"}"`);
+}
+
+async function resetApiKeyCounter(k) {
+  const res = await fetch("/api/admin-keys", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: k.id, reset_usage: true }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.detail || "Could not reset counter");
+    return;
+  }
+  state.adminKeys = data.keys || [];
+  updateQuotaUI({
+    active_key_summary: data.active_key_summary || null,
+    extraction_limit_reached: Boolean(data.active_key_summary?.limit_reached),
+    extraction_unavailable: !data.active_key_summary,
+  });
+  renderAdminKeysList();
+  showToast(`Counter reset for "${k.name}"`);
+}
+
+async function deleteApiKey(k) {
+  const res = await fetch(`/api/admin-keys?id=${encodeURIComponent(k.id)}`, {
+    method: "DELETE",
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.detail || "Could not delete key");
+    return;
+  }
+  state.adminKeys = data.keys || [];
+  el.adminStatTotal.textContent = String(state.adminKeys.length);
+  el.adminStatActive.textContent = data.active_key_summary?.name || "None";
+  updateQuotaUI({
+    active_key_summary: data.active_key_summary || null,
+    extraction_limit_reached: Boolean(data.active_key_summary?.limit_reached),
+    extraction_unavailable: !data.active_key_summary,
+  });
+  renderAdminKeysList();
+  showToast(`Deleted "${k.name}"`);
+}
+
+async function openSwitchKeyModal() {
+  if (!isAdminUser()) return;
+  await loadAdminKeys();
+  el.switchKeyBody.replaceChildren();
+
+  if (state.adminKeys.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No API keys saved yet. Open API Keys to add your first key.";
+    const goBtn = document.createElement("button");
+    goBtn.type = "button";
+    goBtn.className = "btn btn-primary btn-sm mt-10";
+    goBtn.textContent = "Open API Keys";
+    goBtn.addEventListener("click", () => {
+      closeSwitchKeyModal();
+      setView("admin-keys");
+    });
+    el.switchKeyBody.append(empty, goBtn);
+  } else {
+    const list = document.createElement("div");
+    list.className = "switch-list";
+    for (const k of state.adminKeys) {
+      const item = document.createElement("div");
+      item.className = k.is_active ? "switch-item is-active" : "switch-item";
+
+      const head = document.createElement("div");
+      head.className = "switch-item-head";
+      const left = document.createElement("div");
+      left.className = "key-card-title";
+      const title = document.createElement("strong");
+      title.textContent = k.name;
+      left.append(title, createKeyStatusPill(k));
+
+      const right = document.createElement("div");
+      if (k.is_active) {
+        const tag = document.createElement("span");
+        tag.className = "pill pill-dark";
+        tag.textContent = "Selected";
+        right.appendChild(tag);
+      } else {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-primary btn-sm";
+        btn.textContent = "Use this key";
+        btn.addEventListener("click", () => switchToApiKey(k.id));
+        right.appendChild(btn);
+      }
+      head.append(left, right);
+
+      const meta = document.createElement("div");
+      meta.className = "muted tabular";
+      meta.textContent = `${k.masked_key} · ${formatNum(k.total_used)} / ${formatNum(k.monthly_limit)} (${k.percent_used}%)`;
+
+      item.append(head, buildProgressBar(k.total_used, k.monthly_limit), meta);
+      list.appendChild(item);
+    }
+    el.switchKeyBody.appendChild(list);
+  }
+
+  el.switchKeyModal.removeAttribute("inert");
+  el.switchKeyModal.classList.add("is-open");
+  el.closeSwitchModalBtn.focus();
+}
+
+function closeSwitchKeyModal() {
+  el.switchKeyModal.classList.remove("is-open");
+  el.switchKeyModal.setAttribute("inert", "");
+}
+
+function openEditKeyModal(k) {
+  el.editKeyError.classList.add("hidden");
+  el.editKeyId.value = k.id;
+  el.editKeyName.value = k.name;
+  el.editKeySecret.value = "";
+  el.editKeyStartDate.value = k.usage_start_date || todayIsoDate();
+  el.editKeyLimit.value = String(k.monthly_limit);
+  el.editKeyModal.removeAttribute("inert");
+  el.editKeyModal.classList.add("is-open");
+  el.editKeyName.focus();
+}
+
+function closeEditKeyModal() {
+  el.editKeyModal.classList.remove("is-open");
+  el.editKeyModal.setAttribute("inert", "");
+}
+
+async function handleEditKeySubmit(event) {
+  event.preventDefault();
+  el.editKeyError.classList.add("hidden");
+
+  const payload = {
+    id: el.editKeyId.value,
+    name: el.editKeyName.value.trim(),
+    usage_start_date: el.editKeyStartDate.value || todayIsoDate(),
+    monthly_limit: Number.parseInt(el.editKeyLimit.value || "5000", 10),
+  };
+  const rotated = el.editKeySecret.value.trim();
+  if (rotated) payload.api_key = rotated;
+
+  el.editKeySaveBtn.disabled = true;
+  try {
+    const res = await fetch("/api/admin-keys", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not update API key.");
+
+    state.adminKeys = data.keys || [];
+    el.adminStatActive.textContent = data.active_key_summary?.name || "None";
+    updateQuotaUI({
+      active_key_summary: data.active_key_summary || null,
+      extraction_limit_reached: Boolean(data.active_key_summary?.limit_reached),
+      extraction_unavailable: !data.active_key_summary,
+    });
+    renderAdminKeysList();
+    closeEditKeyModal();
+    showToast("API key updated");
+  } catch (err) {
+    el.editKeyError.textContent = err.message;
+    el.editKeyError.classList.remove("hidden");
+  } finally {
+    el.editKeySaveBtn.disabled = false;
+  }
+}
+
+/* ============================================================
+   Poster Ambient Light & Event Bindings
+   ============================================================ */
 function initPosterLight() {
   const poster = document.getElementById("auth-poster");
   if (!poster || reducedMotion || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
@@ -957,8 +1509,105 @@ function initPosterLight() {
   });
 }
 
+// Auth & Navigation
+el.authForm.addEventListener("submit", handleAuthSubmit);
+el.logoutBtn.addEventListener("click", handleLogout);
+el.navWorkbenchBtn.addEventListener("click", () => setView("workbench"));
+el.navAdminKeysBtn.addEventListener("click", () => setView("admin-keys"));
+el.adminBackWorkbenchBtn.addEventListener("click", () => setView("workbench"));
+el.wbManageKeysBtn.addEventListener("click", () => setView("admin-keys"));
+el.wbSwitchKeyBtn.addEventListener("click", openSwitchKeyModal);
+el.bannerSwitchKeyBtn.addEventListener("click", openSwitchKeyModal);
+
+// Input Modes
+el.tabManualBtn.addEventListener("click", () => setInputMode("manual"));
+el.tabUploadBtn.addEventListener("click", () => setInputMode("upload"));
+el.addRowBtn.addEventListener("click", () => {
+  state.manualRows.push({ id: state.nextRowId++, email: "", url: "" });
+  renderManualRows();
+});
+el.sampleBtn.addEventListener("click", () => {
+  state.manualRows = [
+    { id: state.nextRowId++, email: "bill.gates@example.com", url: "https://www.linkedin.com/in/williamhgates/" },
+    { id: state.nextRowId++, email: "satya.nadella@microsoft.com", url: "https://www.linkedin.com/in/satyanadella/" },
+  ];
+  renderManualRows();
+  showToast("Sample rows loaded");
+});
+
+// File Upload & Drag-and-Drop
+el.sheetFileInput.addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  handleSheetFile(file);
+  e.target.value = "";
+});
+el.clearUploadBtn.addEventListener("click", () => {
+  state.uploadedRows = [];
+  state.uploadedFileName = "";
+  renderUploadPreview();
+  updateStepper();
+});
+el.uploadDropzone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  el.uploadDropzone.classList.add("is-dragover");
+});
+el.uploadDropzone.addEventListener("dragleave", () => {
+  el.uploadDropzone.classList.remove("is-dragover");
+});
+el.uploadDropzone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  el.uploadDropzone.classList.remove("is-dragover");
+  const file = e.dataTransfer?.files?.[0];
+  handleSheetFile(file);
+});
+
+// Analyze, Export & History
+el.analyzeForm.addEventListener("submit", handleAnalyze);
+el.downloadCsvBtn.addEventListener("click", () => handleDownloadExport("csv"));
+el.downloadXlsxBtn.addEventListener("click", () => handleDownloadExport("xlsx"));
+el.downloadJsonBtn.addEventListener("click", handleDownloadJson);
+el.loadCacheBtn.addEventListener("click", loadCacheTable);
+el.closeCacheBtn.addEventListener("click", () => el.cacheSection.classList.add("hidden"));
+
+// Admin Key Management
+el.toggleNewKeyBtn.addEventListener("click", () => {
+  const isPass = el.newKeySecret.type === "password";
+  el.newKeySecret.type = isPass ? "text" : "password";
+  el.toggleNewKeyBtn.textContent = isPass ? "Hide" : "Show";
+});
+el.addKeyForm.addEventListener("submit", handleAddKey);
+el.refreshKeysBtn.addEventListener("click", loadAdminKeys);
+el.editKeyForm.addEventListener("submit", handleEditKeySubmit);
+
+// Modals
+el.closeModalBtn.addEventListener("click", closeDetailModal);
+el.copyJsonBtn.addEventListener("click", async () => {
+  if (!state.activeModalRaw) return;
+  await navigator.clipboard.writeText(JSON.stringify(state.activeModalRaw, null, 2));
+  showToast("Copied profile JSON");
+});
+el.detailModal.addEventListener("click", (e) => {
+  if (e.target === el.detailModal) closeDetailModal();
+});
+el.closeSwitchModalBtn.addEventListener("click", closeSwitchKeyModal);
+el.switchKeyModal.addEventListener("click", (e) => {
+  if (e.target === el.switchKeyModal) closeSwitchKeyModal();
+});
+el.closeEditModalBtn.addEventListener("click", closeEditKeyModal);
+el.editKeyCancelBtn.addEventListener("click", closeEditKeyModal);
+el.editKeyModal.addEventListener("click", (e) => {
+  if (e.target === el.editKeyModal) closeEditKeyModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (el.detailModal.classList.contains("is-open")) closeDetailModal();
+    if (el.switchKeyModal.classList.contains("is-open")) closeSwitchKeyModal();
+    if (el.editKeyModal.classList.contains("is-open")) closeEditKeyModal();
+  }
+});
+
+// Boot
 initPosterLight();
 initHoldToClear();
-loadSavedToken();
+renderManualRows();
 fetchHealth();
-updateUrlCountHint();

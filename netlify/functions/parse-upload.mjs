@@ -1,0 +1,75 @@
+import { requireAuth } from "./lib/auth.mjs";
+import { createStoreFromSettings } from "./lib/cache.mjs";
+import { getSettings } from "./lib/config.mjs";
+import {
+  assertSameOriginOrAllowed,
+  errorResponse,
+  handlePreflight,
+  HttpError,
+  jsonResponse,
+  parseJsonBody,
+} from "./lib/http.mjs";
+import { enforceRateLimit } from "./lib/rateLimit.mjs";
+import {
+  extractStructuredInputRows,
+  readCsvText,
+  readXlsxBuffer,
+} from "./lib/xlsx-reader.mjs";
+
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB raw file size cap
+
+export async function handler(event) {
+  const settings = getSettings();
+  if (event.httpMethod === "OPTIONS") {
+    return handlePreflight(event, settings);
+  }
+  if (event.httpMethod !== "POST") {
+    return jsonResponse(405, { detail: "Method not allowed" }, event, settings);
+  }
+
+  try {
+    assertSameOriginOrAllowed(event, settings);
+    const user = requireAuth(event, settings);
+    const store = createStoreFromSettings(settings);
+
+    await enforceRateLimit({
+      store,
+      event,
+      bucket: "parse-upload",
+      limit: 30,
+      windowSec: settings.rateLimitWindowSec,
+      subject: user.id,
+    });
+
+    // Base64 of 2 MB is ~2.7 MB, allow 3 MB JSON body
+    const body = parseJsonBody(event, 3_200_000);
+    const filename = String(body.filename || "").trim().toLowerCase();
+    const contentBase64 = String(body.content_base64 || "").trim();
+
+    if (!contentBase64) {
+      throw new HttpError(400, "No file content received.");
+    }
+
+    const buffer = Buffer.from(contentBase64, "base64");
+    if (buffer.length === 0) {
+      throw new HttpError(400, "Uploaded file is empty.");
+    }
+    if (buffer.length > MAX_UPLOAD_BYTES) {
+      throw new HttpError(413, "File exceeds maximum allowed size of 2 MB.");
+    }
+
+    let matrix;
+    if (filename.endsWith(".xlsx")) {
+      matrix = readXlsxBuffer(buffer);
+    } else if (filename.endsWith(".csv") || filename.endsWith(".txt")) {
+      matrix = readCsvText(buffer.toString("utf8"));
+    } else {
+      throw new HttpError(400, "Only .xlsx and .csv files are supported.");
+    }
+
+    const result = extractStructuredInputRows(matrix, settings.maxExportRows);
+    return jsonResponse(200, result, event, settings);
+  } catch (err) {
+    return errorResponse(err, event, settings);
+  }
+}

@@ -1,5 +1,5 @@
-import { verifyApifyToken } from "./lib/apify.mjs";
-import { requireAuth } from "./lib/auth.mjs";
+import { requireAdmin, requireAuth } from "./lib/auth.mjs";
+import { verifyBrightDataKey } from "./lib/brightdata.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import {
@@ -23,7 +23,8 @@ export async function handler(event) {
 
   try {
     assertSameOriginOrAllowed(event, settings);
-    requireAuth(event, settings);
+    const user = requireAuth(event, settings);
+    requireAdmin(event, settings, user);
     const store = createStoreFromSettings(settings);
 
     await enforceRateLimit({
@@ -32,13 +33,17 @@ export async function handler(event) {
       bucket: "verify-token",
       limit: 15,
       windowSec: settings.rateLimitWindowSec,
+      subject: user.id,
     });
 
     const body = parseJsonBody(event);
-    if (!body.apify_token) {
-      throw new HttpError(400, "apify_token is required.");
+    if (!body.api_key) {
+      throw new HttpError(400, "api_key is required.");
     }
-    const result = await verifyApifyToken(body.apify_token);
+    const result = await verifyBrightDataKey(
+      body.api_key,
+      body.dataset_id || settings.brightDataDatasetId
+    );
     return jsonResponse(200, result, event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);

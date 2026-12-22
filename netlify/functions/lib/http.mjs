@@ -46,7 +46,7 @@ export function buildCorsHeaders(event, settings) {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-Admin-Secret",
     Vary: "Origin",
   };
@@ -210,6 +210,7 @@ export function parseJsonBody(event, maxBytes = 512_000) {
 function sanitizeLogMessage(msg) {
   return String(msg || "")
     .replace(/apify_api_[A-Za-z0-9_-]+/g, "apify_api_[REDACTED]")
+    .replace(/Bearer\s+[A-Za-z0-9._-]{12,}/gi, "Bearer [REDACTED]")
     .replace(/sb_secret_[A-Za-z0-9_-]+/g, "sb_secret_[REDACTED]")
     .replace(/eyJ[A-Za-z0-9_.-]{15,}/g, "[JWT_REDACTED]")
     .slice(0, 300);

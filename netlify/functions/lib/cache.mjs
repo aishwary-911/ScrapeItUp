@@ -3,6 +3,7 @@ import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import pg from "pg";
 
+import { currentDateUtc, currentMonthUtc } from "./crypto.mjs";
 import { HttpError } from "./http.mjs";
 
 const { Pool } = pg;
@@ -37,6 +38,50 @@ function isWithinTtl(fetchedAt, ttlDays) {
   return fetchedMs >= cutoffMs;
 }
 
+function applyMonthRollover(row, month = currentMonthUtc()) {
+  if (!row) return null;
+  if (row.usage_month === month) {
+    return { ...row, _rolledOver: false };
+  }
+  return {
+    ...row,
+    used_count: 0,
+    usage_month: month,
+    updated_at: new Date().toISOString(),
+    _rolledOver: true,
+  };
+}
+
+/**
+ * Safe admin-facing representation of an API key (NEVER exposes ciphertext or plaintext secret).
+ */
+export function formatApiKeyPublic(row) {
+  if (!row) return null;
+  const usedCount = Math.max(0, Number(row.used_count) || 0);
+  const monthlyLimit = Math.max(1, Number(row.monthly_limit) || 5000);
+  const remaining = Math.max(0, monthlyLimit - usedCount);
+  const percentUsed = Math.min(100, Math.round((usedCount / monthlyLimit) * 100));
+  const rawDate = row.usage_start_date ? String(row.usage_start_date).slice(0, 10) : currentDateUtc();
+
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    masked_key: String(row.masked_key || "••••"),
+    usage_start_date: rawDate,
+    used_count: usedCount,
+    total_used: usedCount,
+    monthly_limit: monthlyLimit,
+    remaining,
+    percent_used: percentUsed,
+    usage_month: String(row.usage_month || currentMonthUtc()),
+    is_active: Boolean(row.is_active),
+    limit_reached: usedCount >= monthlyLimit,
+    near_limit: usedCount >= monthlyLimit * 0.85 && usedCount < monthlyLimit,
+    created_at: row.created_at ? new Date(row.created_at).toISOString() : null,
+    updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  };
+}
+
 /**
  * In-memory store used ONLY in local dev/unit tests when no database env vars are configured.
  */
@@ -48,6 +93,8 @@ export class MemoryStore {
     this.usersById = new Map();
     this.profiles = new Map();
     this.userLinks = new Map(); // userId -> Set<normalizedUrl>
+    this.apiKeys = new Map(); // id -> key row
+    this.scrapeJobs = new Map(); // snapshotId -> job row
     this.rateLimits = new Map();
     this._lastMtimeMs = 0;
     this._loadFromDisk();
@@ -74,6 +121,14 @@ export class MemoryStore {
       for (const [uid, urls] of Object.entries(raw.userLinks || {})) {
         this.userLinks.set(uid, new Set(urls));
       }
+      this.apiKeys.clear();
+      for (const k of raw.apiKeys || []) {
+        this.apiKeys.set(k.id, k);
+      }
+      this.scrapeJobs.clear();
+      for (const j of raw.scrapeJobs || []) {
+        this.scrapeJobs.set(j.snapshot_id, j);
+      }
     } catch {
       // ignore corrupt dev cache file
     }
@@ -89,6 +144,8 @@ export class MemoryStore {
         userLinks: Object.fromEntries(
           [...this.userLinks.entries()].map(([uid, set]) => [uid, [...set]])
         ),
+        apiKeys: [...this.apiKeys.values()],
+        scrapeJobs: [...this.scrapeJobs.values()],
       };
       fs.writeFileSync(this.persistPath, JSON.stringify(payload, null, 2));
       this._lastMtimeMs = fs.statSync(this.persistPath).mtimeMs;
@@ -103,6 +160,7 @@ export class MemoryStore {
   }
 
   async createUser({ id, email, passwordHash, role = "user" }) {
+    this._loadFromDisk();
     if (this.usersByEmail.has(email)) {
       throw new HttpError(409, "An account with this email already exists.");
     }
@@ -120,12 +178,14 @@ export class MemoryStore {
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {
+    this._loadFromDisk();
     const entry = this.profiles.get(normalizedUrl);
     if (!entry || !isWithinTtl(entry.fetched_at, ttlDays)) return null;
     return entry;
   }
 
   async upsertProfile(normalizedUrl, slug, data) {
+    this._loadFromDisk();
     const fetchedAt = new Date().toISOString();
     this.profiles.set(normalizedUrl, { data, slug, fetched_at: fetchedAt });
     this._saveToDisk();
@@ -133,6 +193,7 @@ export class MemoryStore {
   }
 
   async linkUserProfile(userId, normalizedUrl) {
+    this._loadFromDisk();
     if (!this.userLinks.has(userId)) {
       this.userLinks.set(userId, new Set());
     }
@@ -141,6 +202,7 @@ export class MemoryStore {
   }
 
   async listUserProfiles(userId) {
+    this._loadFromDisk();
     const urls = this.userLinks.get(userId) || new Set();
     const out = [];
     for (const normalized_url of urls) {
@@ -162,6 +224,7 @@ export class MemoryStore {
   }
 
   async deleteUserProfile(userId, normalizedUrl) {
+    this._loadFromDisk();
     const urls = this.userLinks.get(userId);
     if (!urls) return false;
     const deleted = urls.delete(normalizedUrl);
@@ -170,6 +233,7 @@ export class MemoryStore {
   }
 
   async clearUserProfiles(userId) {
+    this._loadFromDisk();
     const urls = this.userLinks.get(userId);
     const count = urls ? urls.size : 0;
     this.userLinks.delete(userId);
@@ -178,6 +242,7 @@ export class MemoryStore {
   }
 
   async listAllProfilesAdmin() {
+    this._loadFromDisk();
     return [...this.profiles.entries()].map(([normalized_url, entry]) => ({
       normalized_url,
       slug: entry.slug,
@@ -187,6 +252,7 @@ export class MemoryStore {
   }
 
   async clearAllProfilesAdmin() {
+    this._loadFromDisk();
     const count = this.profiles.size;
     this.profiles.clear();
     this.userLinks.clear();
@@ -194,6 +260,186 @@ export class MemoryStore {
     return count;
   }
 
+  // ---------- API Keys ----------
+  _syncKeyRollover(row) {
+    const rolled = applyMonthRollover(row);
+    if (rolled?._rolledOver) {
+      const { _rolledOver, ...clean } = rolled;
+      this.apiKeys.set(clean.id, clean);
+      this._saveToDisk();
+      return clean;
+    }
+    if (!rolled) return null;
+    const { _rolledOver, ...clean } = rolled;
+    return clean;
+  }
+
+  async listApiKeys() {
+    this._loadFromDisk();
+    const out = [];
+    for (const row of this.apiKeys.values()) {
+      out.push(this._syncKeyRollover(row));
+    }
+    return out.sort((a, b) => {
+      if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
+      return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    });
+  }
+
+  async getApiKeyById(id) {
+    this._loadFromDisk();
+    const row = this.apiKeys.get(id);
+    return row ? this._syncKeyRollover(row) : null;
+  }
+
+  async getActiveApiKey() {
+    this._loadFromDisk();
+    for (const row of this.apiKeys.values()) {
+      if (row.is_active) return this._syncKeyRollover(row);
+    }
+    return null;
+  }
+
+  async createApiKey({
+    id,
+    name,
+    keyCiphertext,
+    maskedKey,
+    usageStartDate = currentDateUtc(),
+    monthlyLimit = 5000,
+    setActive = false,
+  }) {
+    this._loadFromDisk();
+    const now = new Date().toISOString();
+    const shouldActivate = setActive || this.apiKeys.size === 0;
+    if (shouldActivate) {
+      for (const k of this.apiKeys.values()) {
+        if (k.is_active) {
+          this.apiKeys.set(k.id, { ...k, is_active: false, updated_at: now });
+        }
+      }
+    }
+    const row = {
+      id,
+      name,
+      key_ciphertext: keyCiphertext,
+      masked_key: maskedKey,
+      usage_start_date: usageStartDate,
+      used_count: 0,
+      monthly_limit: Math.max(1, Math.floor(monthlyLimit)),
+      usage_month: currentMonthUtc(),
+      is_active: shouldActivate,
+      created_at: now,
+      updated_at: now,
+    };
+    this.apiKeys.set(id, row);
+    this._saveToDisk();
+    return row;
+  }
+
+  async updateApiKey(id, patch) {
+    this._loadFromDisk();
+    const existing = this.apiKeys.get(id);
+    if (!existing) throw new HttpError(404, "API key not found.");
+    const current = this._syncKeyRollover(existing);
+    const now = new Date().toISOString();
+    const updated = {
+      ...current,
+      name: patch.name !== undefined ? patch.name : current.name,
+      key_ciphertext:
+        patch.keyCiphertext !== undefined ? patch.keyCiphertext : current.key_ciphertext,
+      masked_key: patch.maskedKey !== undefined ? patch.maskedKey : current.masked_key,
+      usage_start_date:
+        patch.usageStartDate !== undefined ? patch.usageStartDate : current.usage_start_date,
+      used_count:
+        patch.usedCount !== undefined
+          ? Math.max(0, Math.floor(patch.usedCount))
+          : current.used_count,
+      monthly_limit:
+        patch.monthlyLimit !== undefined
+          ? Math.max(1, Math.floor(patch.monthlyLimit))
+          : current.monthly_limit,
+      usage_month: patch.usageMonth !== undefined ? patch.usageMonth : current.usage_month,
+      updated_at: now,
+    };
+    this.apiKeys.set(id, updated);
+    this._saveToDisk();
+    return updated;
+  }
+
+  async setActiveApiKey(id) {
+    this._loadFromDisk();
+    const target = this.apiKeys.get(id);
+    if (!target) throw new HttpError(404, "API key not found.");
+    const now = new Date().toISOString();
+    for (const k of this.apiKeys.values()) {
+      this.apiKeys.set(k.id, { ...k, is_active: k.id === id, updated_at: now });
+    }
+    this._saveToDisk();
+    return this._syncKeyRollover(this.apiKeys.get(id));
+  }
+
+  async deleteApiKey(id) {
+    this._loadFromDisk();
+    const target = this.apiKeys.get(id);
+    if (!target) return false;
+    if (target.is_active && this.apiKeys.size > 1) {
+      throw new HttpError(
+        409,
+        "Cannot delete the active API key while other keys exist. Switch to another key first."
+      );
+    }
+    const deleted = this.apiKeys.delete(id);
+    if (deleted) this._saveToDisk();
+    return deleted;
+  }
+
+  async incrementApiKeyUsage(id, delta) {
+    this._loadFromDisk();
+    const existing = this.apiKeys.get(id);
+    if (!existing) return null;
+    const current = this._syncKeyRollover(existing);
+    const updated = {
+      ...current,
+      used_count: Math.max(0, current.used_count + Math.max(0, Math.floor(delta))),
+      updated_at: new Date().toISOString(),
+    };
+    this.apiKeys.set(id, updated);
+    this._saveToDisk();
+    return updated;
+  }
+
+  // ---------- Scrape Jobs ----------
+  async createScrapeJob({ snapshotId, userId, apiKeyId, uncachedUrls }) {
+    this._loadFromDisk();
+    const job = {
+      snapshot_id: snapshotId,
+      user_id: userId,
+      api_key_id: apiKeyId || null,
+      uncached_urls: Array.isArray(uncachedUrls) ? uncachedUrls : [],
+      usage_recorded: false,
+      created_at: new Date().toISOString(),
+    };
+    this.scrapeJobs.set(snapshotId, job);
+    this._saveToDisk();
+    return job;
+  }
+
+  async getScrapeJob(snapshotId) {
+    this._loadFromDisk();
+    return this.scrapeJobs.get(snapshotId) || null;
+  }
+
+  async markScrapeJobUsageRecorded(snapshotId) {
+    this._loadFromDisk();
+    const job = this.scrapeJobs.get(snapshotId);
+    if (!job || job.usage_recorded) return false;
+    this.scrapeJobs.set(snapshotId, { ...job, usage_recorded: true });
+    this._saveToDisk();
+    return true;
+  }
+
+  // ---------- Rate Limits ----------
   async consumeRateLimit(key, limit, windowSec) {
     const now = Date.now();
     const existing = this.rateLimits.get(key);
@@ -362,8 +608,237 @@ class SupabaseRestStore {
     return Array.isArray(data) ? data.length : 0;
   }
 
+  // ---------- API Keys ----------
+  async _syncKeyRollover(row) {
+    const rolled = applyMonthRollover(row);
+    if (!rolled) return null;
+    if (rolled._rolledOver) {
+      const { error } = await this.client
+        .from("api_keys")
+        .update({
+          used_count: 0,
+          usage_month: rolled.usage_month,
+          updated_at: rolled.updated_at,
+        })
+        .eq("id", rolled.id);
+      if (error) throw supabaseErr("api_keys rollover", error);
+    }
+    const { _rolledOver, ...clean } = rolled;
+    return clean;
+  }
+
+  async listApiKeys() {
+    const { data, error } = await this.client
+      .from("api_keys")
+      .select("*")
+      .order("is_active", { ascending: false })
+      .order("created_at", { ascending: true });
+    if (error) throw supabaseErr("api_keys list", error);
+    const out = [];
+    for (const row of data || []) {
+      out.push(await this._syncKeyRollover(row));
+    }
+    return out;
+  }
+
+  async getApiKeyById(id) {
+    const { data, error } = await this.client
+      .from("api_keys")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw supabaseErr("api_keys read", error);
+    return data ? this._syncKeyRollover(data) : null;
+  }
+
+  async getActiveApiKey() {
+    const { data, error } = await this.client
+      .from("api_keys")
+      .select("*")
+      .eq("is_active", true)
+      .maybeSingle();
+    if (error) throw supabaseErr("api_keys active lookup", error);
+    return data ? this._syncKeyRollover(data) : null;
+  }
+
+  async createApiKey({
+    id,
+    name,
+    keyCiphertext,
+    maskedKey,
+    usageStartDate = currentDateUtc(),
+    monthlyLimit = 5000,
+    setActive = false,
+  }) {
+    const { count, error: countErr } = await this.client
+      .from("api_keys")
+      .select("id", { count: "exact", head: true });
+    if (countErr) throw supabaseErr("api_keys count", countErr);
+
+    const shouldActivate = setActive || (count || 0) === 0;
+    const now = new Date().toISOString();
+
+    if (shouldActivate) {
+      const { error: deactErr } = await this.client
+        .from("api_keys")
+        .update({ is_active: false, updated_at: now })
+        .eq("is_active", true);
+      if (deactErr) throw supabaseErr("api_keys deactivate", deactErr);
+    }
+
+    const { data, error } = await this.client
+      .from("api_keys")
+      .insert({
+        id,
+        name,
+        key_ciphertext: keyCiphertext,
+        masked_key: maskedKey,
+        usage_start_date: usageStartDate,
+        used_count: 0,
+        monthly_limit: Math.max(1, Math.floor(monthlyLimit)),
+        usage_month: currentMonthUtc(),
+        is_active: shouldActivate,
+        created_at: now,
+        updated_at: now,
+      })
+      .select("*")
+      .single();
+    if (error) throw supabaseErr("api_keys insert", error);
+    return data;
+  }
+
+  async updateApiKey(id, patch) {
+    const existing = await this.getApiKeyById(id);
+    if (!existing) throw new HttpError(404, "API key not found.");
+    const updates = { updated_at: new Date().toISOString() };
+    if (patch.name !== undefined) updates.name = patch.name;
+    if (patch.keyCiphertext !== undefined) updates.key_ciphertext = patch.keyCiphertext;
+    if (patch.maskedKey !== undefined) updates.masked_key = patch.maskedKey;
+    if (patch.usageStartDate !== undefined) updates.usage_start_date = patch.usageStartDate;
+    if (patch.usedCount !== undefined) {
+      updates.used_count = Math.max(0, Math.floor(patch.usedCount));
+    }
+    if (patch.monthlyLimit !== undefined) {
+      updates.monthly_limit = Math.max(1, Math.floor(patch.monthlyLimit));
+    }
+    if (patch.usageMonth !== undefined) updates.usage_month = patch.usageMonth;
+
+    const { data, error } = await this.client
+      .from("api_keys")
+      .update(updates)
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw supabaseErr("api_keys update", error);
+    return data;
+  }
+
+  async setActiveApiKey(id) {
+    const existing = await this.getApiKeyById(id);
+    if (!existing) throw new HttpError(404, "API key not found.");
+    const now = new Date().toISOString();
+
+    const { error: deactErr } = await this.client
+      .from("api_keys")
+      .update({ is_active: false, updated_at: now })
+      .eq("is_active", true);
+    if (deactErr) throw supabaseErr("api_keys deactivate", deactErr);
+
+    const { data, error } = await this.client
+      .from("api_keys")
+      .update({ is_active: true, updated_at: now })
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw supabaseErr("api_keys activate", error);
+    return this._syncKeyRollover(data);
+  }
+
+  async deleteApiKey(id) {
+    const target = await this.getApiKeyById(id);
+    if (!target) return false;
+    if (target.is_active) {
+      const { count } = await this.client
+        .from("api_keys")
+        .select("id", { count: "exact", head: true });
+      if ((count || 0) > 1) {
+        throw new HttpError(
+          409,
+          "Cannot delete the active API key while other keys exist. Switch to another key first."
+        );
+      }
+    }
+    const { data, error } = await this.client
+      .from("api_keys")
+      .delete()
+      .eq("id", id)
+      .select("id");
+    if (error) throw supabaseErr("api_keys delete", error);
+    return Array.isArray(data) && data.length > 0;
+  }
+
+  async incrementApiKeyUsage(id, delta) {
+    const month = currentMonthUtc();
+    const safeDelta = Math.max(0, Math.floor(delta));
+    const { data: rpcRows, error: rpcErr } = await this.client.rpc("increment_api_key_usage", {
+      p_key_id: id,
+      p_delta: safeDelta,
+      p_month: month,
+    });
+    const rpcRow = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    if (!rpcErr && rpcRow) {
+      return this.getApiKeyById(id);
+    }
+
+    // Fallback when RPC isn't installed yet
+    const existing = await this.getApiKeyById(id);
+    if (!existing) return null;
+    return this.updateApiKey(id, {
+      usedCount: existing.used_count + safeDelta,
+      usageMonth: month,
+    });
+  }
+
+  // ---------- Scrape Jobs ----------
+  async createScrapeJob({ snapshotId, userId, apiKeyId, uncachedUrls }) {
+    const { data, error } = await this.client
+      .from("scrape_jobs")
+      .insert({
+        snapshot_id: snapshotId,
+        user_id: userId,
+        api_key_id: apiKeyId || null,
+        uncached_urls: Array.isArray(uncachedUrls) ? uncachedUrls : [],
+        usage_recorded: false,
+      })
+      .select("*")
+      .single();
+    if (error) throw supabaseErr("scrape_jobs insert", error);
+    return data;
+  }
+
+  async getScrapeJob(snapshotId) {
+    const { data, error } = await this.client
+      .from("scrape_jobs")
+      .select("*")
+      .eq("snapshot_id", snapshotId)
+      .maybeSingle();
+    if (error) throw supabaseErr("scrape_jobs read", error);
+    return data || null;
+  }
+
+  async markScrapeJobUsageRecorded(snapshotId) {
+    const { data, error } = await this.client
+      .from("scrape_jobs")
+      .update({ usage_recorded: true })
+      .eq("snapshot_id", snapshotId)
+      .eq("usage_recorded", false)
+      .select("snapshot_id");
+    if (error) throw supabaseErr("scrape_jobs mark recorded", error);
+    return Array.isArray(data) && data.length > 0;
+  }
+
+  // ---------- Rate Limits ----------
   async consumeRateLimit(key, limit, windowSec) {
-    // Prefer atomic Postgres RPC when available; fall back safely if RPC isn't installed yet.
     const { data: rpcRows, error: rpcErr } = await this.client.rpc("consume_rate_limit", {
       p_bucket_key: key,
       p_limit: limit,
@@ -456,10 +931,36 @@ class PostgresStore {
         window_start TIMESTAMPTZ NOT NULL,
         count INTEGER NOT NULL DEFAULT 1
       );
+      CREATE TABLE IF NOT EXISTS api_keys (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        key_ciphertext TEXT NOT NULL,
+        masked_key TEXT NOT NULL,
+        usage_start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+        monthly_limit INTEGER NOT NULL DEFAULT 5000 CHECK (monthly_limit >= 1),
+        usage_month TEXT NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS usage_start_date DATE NOT NULL DEFAULT CURRENT_DATE;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_single_active
+        ON api_keys (is_active) WHERE is_active = TRUE;
+      CREATE TABLE IF NOT EXISTS scrape_jobs (
+        snapshot_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        api_key_id TEXT REFERENCES api_keys(id) ON DELETE SET NULL,
+        uncached_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+        usage_recorded BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
       ALTER TABLE users ENABLE ROW LEVEL SECURITY;
       ALTER TABLE profile_cache ENABLE ROW LEVEL SECURITY;
       ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
       ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE api_keys ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE scrape_jobs ENABLE ROW LEVEL SECURITY;
     `);
     this.initialized = true;
   }
@@ -595,6 +1096,210 @@ class PostgresStore {
     return res.rowCount || 0;
   }
 
+  // ---------- API Keys ----------
+  async _syncKeyRollover(row) {
+    const rolled = applyMonthRollover(row);
+    if (!rolled) return null;
+    if (rolled._rolledOver) {
+      await this.pool.query(
+        "UPDATE api_keys SET used_count = 0, usage_month = $1, updated_at = NOW() WHERE id = $2",
+        [rolled.usage_month, rolled.id]
+      );
+    }
+    const { _rolledOver, ...clean } = rolled;
+    return clean;
+  }
+
+  async listApiKeys() {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      "SELECT * FROM api_keys ORDER BY is_active DESC, created_at ASC"
+    );
+    const out = [];
+    for (const row of res.rows) out.push(await this._syncKeyRollover(row));
+    return out;
+  }
+
+  async getApiKeyById(id) {
+    await this.ensureTables();
+    const res = await this.pool.query("SELECT * FROM api_keys WHERE id = $1", [id]);
+    return res.rows[0] ? this._syncKeyRollover(res.rows[0]) : null;
+  }
+
+  async getActiveApiKey() {
+    await this.ensureTables();
+    const res = await this.pool.query("SELECT * FROM api_keys WHERE is_active = TRUE LIMIT 1");
+    return res.rows[0] ? this._syncKeyRollover(res.rows[0]) : null;
+  }
+
+  async createApiKey({
+    id,
+    name,
+    keyCiphertext,
+    maskedKey,
+    usageStartDate = currentDateUtc(),
+    monthlyLimit = 5000,
+    setActive = false,
+  }) {
+    await this.ensureTables();
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const cntRes = await client.query("SELECT COUNT(*)::int AS cnt FROM api_keys");
+      const shouldActivate = setActive || (cntRes.rows[0]?.cnt || 0) === 0;
+      if (shouldActivate) {
+        await client.query("UPDATE api_keys SET is_active = FALSE, updated_at = NOW() WHERE is_active = TRUE");
+      }
+      const res = await client.query(
+        `
+        INSERT INTO api_keys (id, name, key_ciphertext, masked_key, usage_start_date, used_count, monthly_limit, usage_month, is_active)
+        VALUES ($1, $2, $3, $4, $5::date, 0, $6, $7, $8)
+        RETURNING *
+        `,
+        [
+          id,
+          name,
+          keyCiphertext,
+          maskedKey,
+          usageStartDate,
+          Math.max(1, Math.floor(monthlyLimit)),
+          currentMonthUtc(),
+          shouldActivate,
+        ]
+      );
+      await client.query("COMMIT");
+      return res.rows[0];
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateApiKey(id, patch) {
+    await this.ensureTables();
+    const current = await this.getApiKeyById(id);
+    if (!current) throw new HttpError(404, "API key not found.");
+    const res = await this.pool.query(
+      `
+      UPDATE api_keys
+      SET name = $1,
+          key_ciphertext = $2,
+          masked_key = $3,
+          usage_start_date = $4::date,
+          used_count = $5,
+          monthly_limit = $6,
+          usage_month = $7,
+          updated_at = NOW()
+      WHERE id = $8
+      RETURNING *
+      `,
+      [
+        patch.name !== undefined ? patch.name : current.name,
+        patch.keyCiphertext !== undefined ? patch.keyCiphertext : current.key_ciphertext,
+        patch.maskedKey !== undefined ? patch.maskedKey : current.masked_key,
+        patch.usageStartDate !== undefined ? patch.usageStartDate : current.usage_start_date,
+        patch.usedCount !== undefined ? Math.max(0, Math.floor(patch.usedCount)) : current.used_count,
+        patch.monthlyLimit !== undefined ? Math.max(1, Math.floor(patch.monthlyLimit)) : current.monthly_limit,
+        patch.usageMonth !== undefined ? patch.usageMonth : current.usage_month,
+        id,
+      ]
+    );
+    return res.rows[0];
+  }
+
+  async setActiveApiKey(id) {
+    await this.ensureTables();
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const check = await client.query("SELECT id FROM api_keys WHERE id = $1", [id]);
+      if (check.rowCount === 0) throw new HttpError(404, "API key not found.");
+      await client.query("UPDATE api_keys SET is_active = FALSE, updated_at = NOW() WHERE is_active = TRUE");
+      const res = await client.query(
+        "UPDATE api_keys SET is_active = TRUE, updated_at = NOW() WHERE id = $1 RETURNING *",
+        [id]
+      );
+      await client.query("COMMIT");
+      return this._syncKeyRollover(res.rows[0]);
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteApiKey(id) {
+    await this.ensureTables();
+    const target = await this.getApiKeyById(id);
+    if (!target) return false;
+    if (target.is_active) {
+      const cnt = await this.pool.query("SELECT COUNT(*)::int AS cnt FROM api_keys");
+      if ((cnt.rows[0]?.cnt || 0) > 1) {
+        throw new HttpError(
+          409,
+          "Cannot delete the active API key while other keys exist. Switch to another key first."
+        );
+      }
+    }
+    const res = await this.pool.query("DELETE FROM api_keys WHERE id = $1", [id]);
+    return (res.rowCount || 0) > 0;
+  }
+
+  async incrementApiKeyUsage(id, delta) {
+    await this.ensureTables();
+    const month = currentMonthUtc();
+    const safeDelta = Math.max(0, Math.floor(delta));
+    const res = await this.pool.query(
+      `
+      UPDATE api_keys
+      SET
+        used_count = CASE
+          WHEN usage_month <> $2 THEN $3
+          ELSE used_count + $3
+        END,
+        usage_month = $2,
+        updated_at = NOW()
+      WHERE id = $1
+      RETURNING *
+      `,
+      [id, month, safeDelta]
+    );
+    return res.rows[0] || null;
+  }
+
+  // ---------- Scrape Jobs ----------
+  async createScrapeJob({ snapshotId, userId, apiKeyId, uncachedUrls }) {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      `
+      INSERT INTO scrape_jobs (snapshot_id, user_id, api_key_id, uncached_urls, usage_recorded)
+      VALUES ($1, $2, $3, $4::jsonb, FALSE)
+      RETURNING *
+      `,
+      [snapshotId, userId, apiKeyId || null, JSON.stringify(uncachedUrls || [])]
+    );
+    return res.rows[0];
+  }
+
+  async getScrapeJob(snapshotId) {
+    await this.ensureTables();
+    const res = await this.pool.query("SELECT * FROM scrape_jobs WHERE snapshot_id = $1", [snapshotId]);
+    return res.rows[0] || null;
+  }
+
+  async markScrapeJobUsageRecorded(snapshotId) {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      "UPDATE scrape_jobs SET usage_recorded = TRUE WHERE snapshot_id = $1 AND usage_recorded = FALSE",
+      [snapshotId]
+    );
+    return (res.rowCount || 0) > 0;
+  }
+
+  // ---------- Rate Limits ----------
   async consumeRateLimit(key, limit, windowSec) {
     await this.ensureTables();
     const now = new Date();

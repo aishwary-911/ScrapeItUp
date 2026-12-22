@@ -1,5 +1,5 @@
-import { startAnalysis } from "./lib/apify.mjs";
 import { requireAuth } from "./lib/auth.mjs";
+import { startAnalysis } from "./lib/brightdata.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { flattenProfile } from "./lib/csv.mjs";
@@ -11,6 +11,11 @@ import {
   parseJsonBody,
 } from "./lib/http.mjs";
 import { enforceRateLimit } from "./lib/rateLimit.mjs";
+
+function lookupMeta(inputMeta, normalizedUrl) {
+  if (!inputMeta || typeof inputMeta !== "object") return {};
+  return inputMeta[normalizedUrl] || inputMeta[String(normalizedUrl).toLowerCase()] || {};
+}
 
 export async function handler(event) {
   const settings = getSettings();
@@ -30,20 +35,23 @@ export async function handler(event) {
       store,
       event,
       bucket: "analyze-start",
-      limit: 15,
+      limit: 20,
       windowSec: settings.rateLimitWindowSec,
+      subject: user.id,
     });
 
     const body = parseJsonBody(event);
+    const inputMeta =
+      body.input_metadata && typeof body.input_metadata === "object"
+        ? body.input_metadata
+        : {};
+
     const result = await startAnalysis({
       rawUrls: body.urls,
       userId: user.id,
+      userRole: user.role,
       settings,
       store,
-      apifyToken: body.apify_token || "",
-      scrapeCompany: Boolean(body.scrape_company),
-      findContacts: Boolean(body.find_contacts),
-      contactCompassToken: body.contact_compass_token || "",
       bypassCache: Boolean(body.bypass_cache),
     });
 
@@ -51,6 +59,7 @@ export async function handler(event) {
       flattenProfile(p.data, p.normalized_url, {
         sNo: i + 1,
         fetchedAt: p.fetched_at,
+        meta: lookupMeta(inputMeta, p.normalized_url),
       })
     );
     return jsonResponse(200, result, event, settings);

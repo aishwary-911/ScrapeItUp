@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ScrapeItUp — LinkedIn Profile to CSV</title>
-  <meta name="description" content="ScrapeItUp LinkedIn profile to CSV extractor." />
+  <title>ScrapeItUp — LinkedIn Profile Extractor</title>
+  <meta name="description" content="ScrapeItUp structured LinkedIn profile extractor for CSV and Excel exports." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="ScrapeItUp" />
   <meta property="og:image" content="/og-image.png" />
@@ -35,6 +35,10 @@
       </a>
 
       <div id="header-user-controls" class="header-user hidden">
+        <nav class="header-nav" aria-label="Workspace navigation">
+          <button type="button" id="nav-workbench-btn" class="nav-tab is-active">Workbench</button>
+          <button type="button" id="nav-admin-keys-btn" class="nav-tab hidden">API Keys</button>
+        </nav>
         <span id="cache-count-pill" class="pill pill-accent">Saved: 0</span>
         <span id="header-user-email" class="muted"></span>
         <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign out</button>
@@ -43,16 +47,17 @@
   </header>
 
   <main id="main-content" class="app-main">
+    <!-- Invite-only Sign-In Gate -->
     <section id="auth-gate" class="auth-gate hidden" aria-labelledby="auth-heading">
       <div class="container">
         <div class="auth-split">
           <div class="auth-poster" id="auth-poster">
-            <p class="poster-eyebrow">LinkedIn · Profile → CSV</p>
+            <p class="poster-eyebrow">LinkedIn · Profile → Sheet</p>
             <div>
               <h1 class="poster-headline">Structured <em>profiles</em>, ready for export.</h1>
-              <p class="poster-caption">Invite-only workspace</p>
+              <p class="poster-caption">Invite-only workspace · v2</p>
             </div>
-            <div class="poster-mark" aria-hidden="true">CSV</div>
+            <div class="poster-mark" aria-hidden="true">XLSX</div>
           </div>
 
           <div class="auth-panel">
@@ -78,124 +83,131 @@
       </div>
     </section>
 
-    <section id="workbench" class="workbench hidden" aria-label="LinkedIn to CSV Workbench">
+    <!-- Main Workbench View -->
+    <section id="workbench" class="workbench hidden" aria-label="LinkedIn Profile Workbench">
       <div class="container stack-lg">
+        <!-- Global Limit Warning Banner (Role-aware: neutral for users, actionable for admins) -->
+        <div id="limit-warning-banner" class="limit-banner hidden" role="alert">
+          <div class="limit-banner-copy">
+            <strong id="limit-banner-title">Monthly limit reached</strong>
+            <span id="limit-banner-text">New extractions are paused. Please contact your administrator.</span>
+          </div>
+          <button type="button" id="banner-switch-key-btn" class="btn btn-secondary btn-sm hidden">Switch key</button>
+        </div>
+
+        <!-- Admin-Only Compact Active Key Bar -->
+        <div id="admin-active-key-bar" class="active-key-bar hidden">
+          <div class="active-key-meta">
+            <span class="pill pill-dark">Active Key</span>
+            <strong id="wb-active-key-name">—</strong>
+            <span id="wb-active-key-usage" class="muted tabular">0 / 5,000</span>
+            <progress id="wb-active-key-progress" class="usage-progress usage-progress-sm" value="0" max="5000"></progress>
+          </div>
+          <div class="head-actions">
+            <button type="button" id="wb-switch-key-btn" class="btn btn-secondary btn-sm">Switch key</button>
+            <button type="button" id="wb-manage-keys-btn" class="btn btn-ghost btn-sm">Manage keys</button>
+          </div>
+        </div>
+
         <div class="stepper" id="workflow-stepper" aria-label="Extraction progress">
           <div class="step-item is-active" id="step-1">
             <span class="step-num">01</span>
-            <span>Apify Token</span>
+            <span>Add Profiles</span>
           </div>
           <div class="step-item" id="step-2">
             <span class="step-num">02</span>
-            <span>Profile URLs</span>
+            <span>Extract</span>
           </div>
           <div class="step-item" id="step-3">
             <span class="step-num">03</span>
-            <span>Extract</span>
+            <span>Review</span>
           </div>
           <div class="step-item" id="step-4">
             <span class="step-num">04</span>
-            <span>Export CSV</span>
+            <span>Export</span>
           </div>
         </div>
 
         <section class="card" id="workbench-card" aria-labelledby="workbench-heading">
           <div class="card-head">
-            <h1 id="workbench-heading" class="section-heading">LinkedIn Profile Extractor</h1>
-            <div class="head-actions">
-              <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load sample URLs</button>
-              <label class="btn btn-ghost btn-sm" for="url-file-input">
-                Import .txt or .csv
-                <input type="file" id="url-file-input" accept=".txt,.csv" hidden />
-              </label>
+            <div>
+              <h1 id="workbench-heading" class="section-heading">LinkedIn Profile Extractor</h1>
+              <p class="muted">Enter email and profile URLs manually, or upload an .xlsx / .csv sheet.</p>
+            </div>
+            <div class="mode-tabs" role="tablist" aria-label="Input mode">
+              <button type="button" id="tab-manual-btn" class="mode-tab is-active" role="tab" aria-selected="true" aria-controls="panel-manual">Manual input</button>
+              <button type="button" id="tab-upload-btn" class="mode-tab" role="tab" aria-selected="false" aria-controls="panel-upload">Upload .xlsx / .csv</button>
             </div>
           </div>
 
           <form id="analyze-form" class="form-stack" novalidate>
-            <div class="field-panel">
-              <div class="label-row">
-                <label for="apify-token">
-                  Apify API token
-                  <span id="token-optional-hint" class="muted">(required for uncached profiles)</span>
-                </label>
-                <a
-                  href="https://console.apify.com/settings/integrations"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="text-link"
-                >
-                  Get Apify token
-                </a>
+            <!-- Mode 1: Classic Manual Input (Email + Profile URL pairs) -->
+            <div id="panel-manual" class="input-panel" role="tabpanel" aria-labelledby="tab-manual-btn">
+              <div class="label-row mb-8">
+                <span class="panel-label">Profiles to extract</span>
+                <div class="head-actions">
+                  <span id="url-count-hint" class="muted tabular" aria-live="polite">0 profile URLs ready</span>
+                  <button type="button" id="sample-btn" class="btn btn-ghost btn-sm">Load sample</button>
+                </div>
               </div>
 
-              <div class="token-row mt-8">
-                <input
-                  type="password"
-                  id="apify-token"
-                  placeholder="apify_api_..."
-                  autocomplete="off"
-                />
-                <button type="button" id="toggle-token-btn" class="btn btn-ghost btn-sm">Show</button>
-                <button type="button" id="verify-token-btn" class="btn btn-secondary btn-sm">Verify</button>
-                <button type="button" id="forget-token-btn" class="btn btn-ghost btn-sm hidden">Forget</button>
+              <div class="manual-rows-header" aria-hidden="true">
+                <span>Email address</span>
+                <span>LinkedIn profile URL</span>
+                <span></span>
               </div>
+              <div id="manual-rows-container" class="manual-rows"></div>
 
-              <div class="token-meta">
-                <label class="inline-check">
-                  <input type="checkbox" id="remember-token" />
-                  <span>Keep token for this tab session only</span>
-                </label>
-                <span id="token-verify-status" aria-live="polite"></span>
+              <div class="mt-10">
+                <button type="button" id="add-row-btn" class="btn btn-ghost btn-sm">+ Add row</button>
               </div>
             </div>
 
-            <div class="field-group">
-              <div class="label-row">
-                <label for="urls-input">LinkedIn profile URLs</label>
-                <span id="url-count-hint" class="muted tabular" aria-live="polite">0 profile URLs detected</span>
+            <!-- Mode 2: XLSX / CSV Bulk Upload -->
+            <div id="panel-upload" class="input-panel hidden" role="tabpanel" aria-labelledby="tab-upload-btn">
+              <div class="dropzone" id="upload-dropzone">
+                <div class="dropzone-content">
+                  <strong>Upload an Excel (.xlsx) or CSV (.csv) file</strong>
+                  <p class="muted">Columns like <code>Email</code>, <code>First Name</code>, <code>Last Name</code>, <code>Company</code>, and <code>Linkedin URL</code> are matched automatically. Max 2 MB.</p>
+                  <div class="head-actions justify-center mt-10">
+                    <label class="btn btn-secondary btn-sm" for="sheet-file-input">
+                      Choose .xlsx or .csv
+                      <input type="file" id="sheet-file-input" accept=".xlsx,.csv" hidden />
+                    </label>
+                    <button type="button" id="clear-upload-btn" class="btn btn-ghost btn-sm hidden">Clear file</button>
+                  </div>
+                </div>
               </div>
-              <textarea
-                id="urls-input"
-                rows="5"
-                placeholder="https://www.linkedin.com/in/williamhgates/&#10;https://www.linkedin.com/in/satyanadella/"
-                required
-              ></textarea>
+
+              <div id="upload-summary" class="upload-summary hidden">
+                <span id="upload-summary-text" class="tabular"></span>
+                <span id="upload-skipped-text" class="muted tabular"></span>
+              </div>
+
+              <div id="upload-preview-wrap" class="table-wrap mt-10 hidden">
+                <table>
+                  <thead>
+                    <tr>
+                      <th class="num">#</th>
+                      <th>Email</th>
+                      <th>Name</th>
+                      <th>Company</th>
+                      <th>LinkedIn URL</th>
+                    </tr>
+                  </thead>
+                  <tbody id="upload-preview-tbody"></tbody>
+                </table>
+              </div>
             </div>
 
             <div class="options-grid">
               <label class="option-card">
-                <input type="checkbox" id="scrape-company" />
-                <span>
-                  <strong>Scrape company details</strong>
-                  <small>Include linked company page metadata</small>
-                </span>
-              </label>
-
-              <label class="option-card">
-                <input type="checkbox" id="find-contacts" />
-                <span>
-                  <strong>Find email contacts</strong>
-                  <small>Requires ContactCompass token</small>
-                </span>
-              </label>
-
-              <label class="option-card">
                 <input type="checkbox" id="bypass-cache" />
                 <span>
                   <strong>Bypass cache</strong>
-                  <small>Force fresh Apify scrape</small>
+                  <small>Force fresh profile lookup (counts toward monthly limit)</small>
                 </span>
               </label>
-            </div>
-
-            <div id="compass-group" class="field-group hidden">
-              <label for="compass-token">ContactCompass API token</label>
-              <input
-                type="password"
-                id="compass-token"
-                placeholder="ContactCompass token"
-                autocomplete="off"
-              />
             </div>
 
             <div class="actions-bar">
@@ -224,9 +236,6 @@
               <p id="run-summary" class="muted tabular" aria-live="polite"></p>
             </div>
             <div class="head-actions">
-              <a id="dataset-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">
-                Apify dataset
-              </a>
               <button type="button" id="download-json-btn" class="btn btn-ghost btn-sm">Download JSON</button>
               <button type="button" id="download-csv-btn" class="btn btn-secondary btn-sm">Download CSV</button>
               <button type="button" id="download-xlsx-btn" class="btn btn-primary btn-sm">Download Excel (.xlsx)</button>
@@ -294,6 +303,87 @@
         </section>
       </div>
     </section>
+
+    <!-- Admin-Only API Key Management View -->
+    <section id="admin-keys-view" class="workbench hidden" aria-label="API Key Management">
+      <div class="container stack-lg">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Admin Only</p>
+              <h1 class="section-heading">API Key Management</h1>
+              <p class="muted">Keys are encrypted in the database and never exposed to standard users. The selected active key stays pinned across refreshes and sign-outs until you switch it.</p>
+            </div>
+            <button type="button" id="admin-back-workbench-btn" class="btn btn-ghost btn-sm">← Back to Workbench</button>
+          </div>
+
+          <div class="stats-grid" id="admin-stats-grid">
+            <div class="stat-tile">
+              <span class="stat-label">Stored Keys</span>
+              <strong id="admin-stat-total" class="stat-val tabular">0</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-label">Active Key</span>
+              <strong id="admin-stat-active" class="stat-val">None</strong>
+            </div>
+            <div class="stat-tile">
+              <span class="stat-label">Billing Month (UTC)</span>
+              <strong id="admin-stat-month" class="stat-val tabular">—</strong>
+            </div>
+          </div>
+        </div>
+
+        <section class="card" aria-labelledby="add-key-heading">
+          <h2 id="add-key-heading" class="card-subtitle">Add New API Key</h2>
+          <form id="add-key-form" class="form-stack mt-12" novalidate>
+            <div class="key-form-grid">
+              <div class="field-group">
+                <label for="new-key-name">Name tag</label>
+                <input type="text" id="new-key-name" placeholder="e.g. Primary Account - Dec" maxlength="80" required />
+              </div>
+              <div class="field-group">
+                <label for="new-key-secret">API key</label>
+                <div class="token-row">
+                  <input type="password" id="new-key-secret" placeholder="Paste API key" autocomplete="off" required />
+                  <button type="button" id="toggle-new-key-btn" class="btn btn-ghost btn-sm">Show</button>
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="new-key-start-date">Usage starting date</label>
+                <input type="date" id="new-key-start-date" />
+              </div>
+              <div class="field-group">
+                <label for="new-key-limit">Monthly limit</label>
+                <input type="number" id="new-key-limit" min="1" max="1000000" value="5000" />
+              </div>
+            </div>
+
+            <div class="token-meta">
+              <label class="inline-check">
+                <input type="checkbox" id="new-key-active" />
+                <span>Set as active key immediately</span>
+              </label>
+              <button type="submit" id="add-key-submit-btn" class="btn btn-primary btn-sm">Save API key</button>
+            </div>
+          </form>
+          <div id="add-key-error" class="alert alert-error hidden" role="alert"></div>
+        </section>
+
+        <section class="card" aria-labelledby="saved-keys-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="saved-keys-heading">Saved API Keys</h2>
+              <p class="muted">Usage automatically resets to 0 on the 1st of each calendar month (UTC).</p>
+            </div>
+            <button type="button" id="refresh-keys-btn" class="btn btn-ghost btn-sm">Refresh</button>
+          </div>
+          <div id="admin-keys-empty" class="empty-state hidden">
+            <p>No API keys stored yet. Add your first key above to enable extractions.</p>
+          </div>
+          <div id="admin-keys-list" class="keys-grid"></div>
+        </section>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
@@ -306,6 +396,7 @@
     </div>
   </footer>
 
+  <!-- Profile Details Modal -->
   <div id="detail-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" inert>
     <div class="modal-card">
       <div class="modal-head">
@@ -316,6 +407,55 @@
         </div>
       </div>
       <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Admin Quick Switch Key Modal -->
+  <div id="switch-key-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="switch-key-title" inert>
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <h3 id="switch-key-title">Switch Active API Key</h3>
+        <button type="button" id="close-switch-modal-btn" class="btn btn-ghost btn-sm" aria-label="Close switch key dialog">Close</button>
+      </div>
+      <div id="switch-key-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Admin Edit Key Modal -->
+  <div id="edit-key-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-key-title" inert>
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <h3 id="edit-key-title">Edit API Key</h3>
+        <button type="button" id="close-edit-modal-btn" class="btn btn-ghost btn-sm" aria-label="Close edit key dialog">Close</button>
+      </div>
+      <div class="modal-body">
+        <form id="edit-key-form" class="form-stack" novalidate>
+          <input type="hidden" id="edit-key-id" />
+          <div class="field-group">
+            <label for="edit-key-name">Name tag</label>
+            <input type="text" id="edit-key-name" maxlength="80" required />
+          </div>
+          <div class="field-group">
+            <label for="edit-key-secret">Replace API key (leave blank to keep current)</label>
+            <input type="password" id="edit-key-secret" placeholder="Optional new key" autocomplete="off" />
+          </div>
+          <div class="key-form-grid-2">
+            <div class="field-group">
+              <label for="edit-key-start-date">Usage starting date</label>
+              <input type="date" id="edit-key-start-date" required />
+            </div>
+            <div class="field-group">
+              <label for="edit-key-limit">Monthly limit</label>
+              <input type="number" id="edit-key-limit" min="1" max="1000000" required />
+            </div>
+          </div>
+          <div class="actions-bar">
+            <button type="submit" id="edit-key-save-btn" class="btn btn-primary btn-sm">Save changes</button>
+            <button type="button" id="edit-key-cancel-btn" class="btn btn-ghost btn-sm">Cancel</button>
+          </div>
+        </form>
+        <div id="edit-key-error" class="alert alert-error hidden" role="alert"></div>
+      </div>
     </div>
   </div>
 

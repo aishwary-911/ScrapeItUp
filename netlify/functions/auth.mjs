@@ -10,6 +10,7 @@ import {
   signSessionToken,
   verifyPassword,
 } from "./lib/auth.mjs";
+import { buildQuotaContext } from "./lib/brightdata.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import {
@@ -138,13 +139,14 @@ export async function handler(event) {
       };
       const token = signSessionToken(safeUser, settings);
       const cachedCount = await store.countUserProfiles(safeUser.id);
+      const quota = await buildQuotaContext(store, safeUser.role);
       return jsonResponse(
         200,
         {
           authenticated: true,
           user: safeUser,
           cached_profiles_count: cachedCount,
-          server_token_configured: Boolean(settings.apifyApiToken),
+          ...quota,
         },
         event,
         settings,
