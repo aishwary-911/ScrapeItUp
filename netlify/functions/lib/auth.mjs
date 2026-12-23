@@ -165,6 +165,7 @@ export function verifySessionToken(token, settings) {
     id: String(payload.sub),
     email: String(payload.email || ""),
     role: payload.role === "admin" ? "admin" : "user",
+    iat: typeof payload.iat === "number" ? payload.iat : 0,
   };
 }
 
@@ -175,8 +176,18 @@ function isHttpsRequest(event, settings) {
   return String(proto).toLowerCase() === "https";
 }
 
-function cookieName(event, settings) {
-  return isHttpsRequest(event, settings) ? "__Host-scrapeitup_session" : "scrapeitup_session";
+function cookieNameForSlot(slot, event, settings) {
+  const https = isHttpsRequest(event, settings);
+  if (slot === "admin") return https ? "__Host-scrapeitup_admin" : "scrapeitup_admin";
+  if (slot === "user") return https ? "__Host-scrapeitup_user" : "scrapeitup_user";
+  return https ? "__Host-scrapeitup_session" : "scrapeitup_session";
+}
+
+export function getRequestedSessionSlot(event) {
+  const raw =
+    event?.headers?.["x-session-slot"] || event?.headers?.["X-Session-Slot"] || "";
+  const clean = String(raw).trim().toLowerCase();
+  return clean === "admin" || clean === "user" ? clean : "";
 }
 
 export function parseCookies(event) {
@@ -187,28 +198,63 @@ export function parseCookies(event) {
     if (idx === -1) continue;
     const key = pair.slice(0, idx).trim();
     const val = pair.slice(idx + 1).trim();
-    if (key) map[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        map[key] = decodeURIComponent(val);
+      } catch {
+        map[key] = val;
+      }
+    }
   }
   return map;
 }
 
-export function buildSessionCookieHeader(token, event, settings) {
-  const name = cookieName(event, settings);
+export function buildSessionCookieHeader(token, event, settings, role = "user") {
+  const slot = role === "admin" ? "admin" : "user";
+  const name = cookieNameForSlot(slot, event, settings);
   const secure = isHttpsRequest(event, settings) ? "; Secure" : "";
   return `${name}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}${secure}`;
 }
 
-export function buildClearSessionCookieHeader(event, settings) {
-  const name = cookieName(event, settings);
+export function buildClearSessionCookieHeader(event, settings, slot = "") {
+  const targetSlot = slot === "admin" || slot === "user" ? slot : "";
+  const name = cookieNameForSlot(targetSlot, event, settings);
   const secure = isHttpsRequest(event, settings) ? "; Secure" : "";
   return `${name}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`;
 }
 
 export function getSessionUser(event, settings) {
   const cookies = parseCookies(event);
-  const token =
-    cookies["__Host-scrapeitup_session"] || cookies["scrapeitup_session"] || "";
-  return verifySessionToken(token, settings);
+  const requestedSlot = getRequestedSessionSlot(event);
+
+  const adminToken = cookies["__Host-scrapeitup_admin"] || cookies["scrapeitup_admin"] || "";
+  const userToken = cookies["__Host-scrapeitup_user"] || cookies["scrapeitup_user"] || "";
+  const legacyToken = cookies["__Host-scrapeitup_session"] || cookies["scrapeitup_session"] || "";
+
+  if (requestedSlot === "admin") {
+    const adminUser = verifySessionToken(adminToken, settings);
+    if (adminUser && adminUser.role === "admin") return adminUser;
+    const legacy = verifySessionToken(legacyToken, settings);
+    return legacy && legacy.role === "admin" ? legacy : null;
+  }
+
+  if (requestedSlot === "user") {
+    const regularUser = verifySessionToken(userToken, settings);
+    if (regularUser) return regularUser;
+    const legacy = verifySessionToken(legacyToken, settings);
+    return legacy && legacy.role !== "admin" ? legacy : null;
+  }
+
+  // No explicit tab header (e.g. brand-new tab or direct client): pick newest valid session
+  const candidates = [
+    verifySessionToken(adminToken, settings),
+    verifySessionToken(userToken, settings),
+    verifySessionToken(legacyToken, settings),
+  ].filter(Boolean);
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (b.iat || 0) - (a.iat || 0));
+  return candidates[0];
 }
 
 export function requireAuth(event, settings) {

@@ -2,6 +2,32 @@ const POLL_INTERVAL_MS = 2500;
 const MAX_POLL_WAIT_MS = 180000;
 const HOLD_CLEAR_MS = 1200;
 const THEME_STORAGE_KEY = "scrapeitup_theme";
+const TAB_SLOT_KEY = "scrapeitup_tab_slot";
+
+function getTabSlot() {
+  return sessionStorage.getItem(TAB_SLOT_KEY) || "";
+}
+
+function setTabSlot(role) {
+  if (role === "admin" || role === "user") {
+    sessionStorage.setItem(TAB_SLOT_KEY, role);
+  } else {
+    sessionStorage.removeItem(TAB_SLOT_KEY);
+  }
+}
+
+function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  const slot = getTabSlot();
+  if (slot && !headers.has("X-Session-Slot")) {
+    headers.set("X-Session-Slot", slot);
+  }
+  return fetch(url, {
+    credentials: "same-origin",
+    ...options,
+    headers,
+  });
+}
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -94,7 +120,9 @@ const el = {
   downloadXlsxBtn: document.getElementById("download-xlsx-btn"),
   downloadJsonBtn: document.getElementById("download-json-btn"),
 
-  // Cache / History
+  // Exports & History buttons
+  exportAllXlsxBtn: document.getElementById("export-all-xlsx-btn"),
+  exportAllCacheBtn: document.getElementById("export-all-cache-btn"),
   loadCacheBtn: document.getElementById("load-cache-btn"),
   cacheSection: document.getElementById("cache-section"),
   cacheEmpty: document.getElementById("cache-empty"),
@@ -399,13 +427,15 @@ function applyAuthGate(user) {
 
 async function fetchHealth() {
   try {
-    const res = await fetch("/api/health", {
+    const res = await apiFetch("/api/health", {
       cache: "no-store",
-      credentials: "same-origin",
     });
     if (!res.ok) return;
     const data = await res.json();
     state.health = data;
+    if (data.authenticated && data.user && !getTabSlot()) {
+      setTabSlot(data.user.role);
+    }
     applyAuthGate(data.authenticated ? data.user : null);
     if (data.authenticated) {
       el.cacheCountPill.textContent = `Saved: ${data.cached_profiles_count}`;
@@ -434,6 +464,7 @@ async function handleAuthSubmit(event) {
   try {
     const res = await fetch("/api/auth?action=login", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password }),
     });
@@ -442,6 +473,7 @@ async function handleAuthSubmit(event) {
       throw new Error(data.detail || "Sign in failed.");
     }
     el.authPassword.value = "";
+    setTabSlot(data.user?.role);
     state.health = {
       ...(state.health || {}),
       ...data,
@@ -461,7 +493,8 @@ async function handleAuthSubmit(event) {
 }
 
 async function handleLogout() {
-  await fetch("/api/auth?action=logout", { method: "POST" });
+  await apiFetch("/api/auth?action=logout", { method: "POST" });
+  setTabSlot("");
   el.authEmail.value = "";
   el.authPassword.value = "";
   state.inputMetaByUrl = {};
@@ -658,7 +691,7 @@ async function handleSheetFile(file) {
 
   try {
     const contentBase64 = await fileToBase64(file);
-    const res = await fetch("/api/parse-upload", {
+    const res = await apiFetch("/api/parse-upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -896,7 +929,7 @@ function renderResults(result) {
 async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
   setLoading(true, `${batchLabel}Checking cache…`);
 
-  const startRes = await fetch("/api/analyze-start", {
+  const startRes = await apiFetch("/api/analyze-start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -940,7 +973,7 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
 
     await sleep(POLL_INTERVAL_MS);
 
-    const statusRes = await fetch("/api/analyze-status", {
+    const statusRes = await apiFetch("/api/analyze-status", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1044,7 +1077,7 @@ async function handleAnalyze(event) {
 
 async function fetchHealthQuietly() {
   try {
-    const res = await fetch("/api/health", { cache: "no-store", credentials: "same-origin" });
+    const res = await apiFetch("/api/health", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       updateQuotaUI(data);
@@ -1057,9 +1090,33 @@ async function fetchHealthQuietly() {
 /* ============================================================
    Exports & History
    ============================================================ */
+async function handleExportSaved(format = "csv") {
+  clearError();
+  const res = await apiFetch(`/api/cache?format=${encodeURIComponent(format)}`);
+  if (res.status === 401) {
+    applyAuthGate(null);
+    return;
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    showError(data.detail || `Failed to export saved ${format.toUpperCase()}.`);
+    return;
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = format === "xlsx" ? "linkedin_cached_profiles.xlsx" : "linkedin_cached_profiles.csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(format === "xlsx" ? "Saved Excel exported" : "Saved CSV exported");
+}
+
 async function handleDownloadExport(format = "csv") {
   if (!state.lastResult || !state.lastResult.profiles.length) return;
-  const res = await fetch("/api/export-csv", {
+  const res = await apiFetch("/api/export-csv", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1104,7 +1161,7 @@ function handleDownloadJson() {
 }
 
 async function loadCacheTable() {
-  const res = await fetch("/api/cache");
+  const res = await apiFetch("/api/cache");
   if (res.status === 401) {
     applyAuthGate(null);
     return;
@@ -1137,7 +1194,7 @@ async function loadCacheTable() {
     delBtn.className = "btn btn-danger btn-sm del-cache-btn";
     delBtn.textContent = "Remove";
     delBtn.addEventListener("click", async () => {
-      await fetch(`/api/cache?url=${encodeURIComponent(item.normalized_url)}`, { method: "DELETE" });
+      await apiFetch(`/api/cache?url=${encodeURIComponent(item.normalized_url)}`, { method: "DELETE" });
       showToast("Removed from history");
       await loadCacheTable();
     });
@@ -1177,7 +1234,7 @@ function initHoldToClear() {
     timer = null;
     bar.style.transform = "scaleX(0)";
     label.textContent = "Clearing…";
-    await fetch("/api/cache", { method: "DELETE" });
+    await apiFetch("/api/cache", { method: "DELETE" });
     label.textContent = "Hold to clear";
     showToast("Saved history cleared");
     await loadCacheTable();
@@ -1218,10 +1275,11 @@ function todayIsoDate() {
 async function loadAdminKeys() {
   if (!isAdminUser()) return;
   try {
-    const res = await fetch("/api/admin-keys", { cache: "no-store", credentials: "same-origin" });
+    const res = await apiFetch("/api/admin-keys", { cache: "no-store" });
     const data = await res.json();
-    if (res.status === 401) {
+    if (res.status === 401 || res.status === 403) {
       applyAuthGate(null);
+      showToast("Admin session required — please sign in again");
       return;
     }
     if (!res.ok) {
@@ -1373,12 +1431,16 @@ async function handleAddKey(event) {
 
   el.addKeySubmitBtn.disabled = true;
   try {
-    const res = await fetch("/api/admin-keys", {
+    const res = await apiFetch("/api/admin-keys", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     const data = await res.json();
+    if (res.status === 401 || res.status === 403) {
+      applyAuthGate(null);
+      throw new Error("Admin session required — please sign in as Admin.");
+    }
     if (!res.ok) throw new Error(data.detail || "Could not save API key.");
 
     el.addKeyForm.reset();
@@ -1403,12 +1465,16 @@ async function handleAddKey(event) {
 }
 
 async function switchToApiKey(id) {
-  const res = await fetch("/api/admin-keys", {
+  const res = await apiFetch("/api/admin-keys", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, set_active: true }),
   });
   const data = await res.json();
+  if (res.status === 401 || res.status === 403) {
+    applyAuthGate(null);
+    return;
+  }
   if (!res.ok) {
     showToast(data.detail || "Could not switch key");
     return;
@@ -1426,7 +1492,7 @@ async function switchToApiKey(id) {
 }
 
 async function resetApiKeyCounter(k) {
-  const res = await fetch("/api/admin-keys", {
+  const res = await apiFetch("/api/admin-keys", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id: k.id, reset_usage: true }),
@@ -1447,7 +1513,7 @@ async function resetApiKeyCounter(k) {
 }
 
 async function deleteApiKey(k) {
-  const res = await fetch(`/api/admin-keys?id=${encodeURIComponent(k.id)}`, {
+  const res = await apiFetch(`/api/admin-keys?id=${encodeURIComponent(k.id)}`, {
     method: "DELETE",
   });
   const data = await res.json();
@@ -1568,12 +1634,16 @@ async function handleEditKeySubmit(event) {
 
   el.editKeySaveBtn.disabled = true;
   try {
-    const res = await fetch("/api/admin-keys", {
+    const res = await apiFetch("/api/admin-keys", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     const data = await res.json();
+    if (res.status === 401 || res.status === 403) {
+      applyAuthGate(null);
+      throw new Error("Admin session required — please sign in as Admin.");
+    }
     if (!res.ok) throw new Error(data.detail || "Could not update API key.");
 
     state.adminKeys = data.keys || [];
@@ -1618,8 +1688,8 @@ function initPosterLight() {
 async function loadAdminUsers() {
   if (!isAdminUser()) return;
   try {
-    const res = await fetch("/api/admin-users", { cache: "no-store", credentials: "same-origin" });
-    if (res.status === 401) {
+    const res = await apiFetch("/api/admin-users", { cache: "no-store" });
+    if (res.status === 401 || res.status === 403) {
       applyAuthGate(null);
       return;
     }
@@ -1650,7 +1720,7 @@ function renderAdminUsersList() {
     delBtn.textContent = "Delete";
     delBtn.disabled = u.id === state.user?.id;
     delBtn.addEventListener("click", async () => {
-      const res = await fetch(`/api/admin-users?id=${encodeURIComponent(u.id)}`, { method: "DELETE" });
+      const res = await apiFetch(`/api/admin-users?id=${encodeURIComponent(u.id)}`, { method: "DELETE" });
       const data = await res.json();
       if (!res.ok) {
         showToast(data.detail || "Could not delete user");
@@ -1687,7 +1757,7 @@ async function handleAddUser(event) {
 
   el.addUserSubmitBtn.disabled = true;
   try {
-    const res = await fetch("/api/admin-users", {
+    const res = await apiFetch("/api/admin-users", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password, role }),
@@ -1767,6 +1837,8 @@ el.downloadCsvBtn.addEventListener("click", () => handleDownloadExport("csv"));
 el.downloadXlsxBtn.addEventListener("click", () => handleDownloadExport("xlsx"));
 el.downloadJsonBtn.addEventListener("click", handleDownloadJson);
 el.loadCacheBtn.addEventListener("click", loadCacheTable);
+el.exportAllXlsxBtn.addEventListener("click", () => handleExportSaved("xlsx"));
+el.exportAllCacheBtn.addEventListener("click", () => handleExportSaved("csv"));
 el.closeCacheBtn.addEventListener("click", () => el.cacheSection.classList.add("hidden"));
 
 // Admin Key Management

@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
+  getRequestedSessionSlot,
   getSessionUser,
   hashPassword,
   normalizeEmail,
@@ -54,12 +55,16 @@ export async function handler(event) {
     const store = createStoreFromSettings(settings);
 
     if (action === "logout") {
+      const requestedSlot = getRequestedSessionSlot(event);
+      const current = getSessionUser(event, settings);
+      const slotToClear =
+        requestedSlot || (current?.role === "admin" ? "admin" : "user");
       return jsonResponse(
         200,
         { authenticated: false, user: null },
         event,
         settings,
-        { "Set-Cookie": buildClearSessionCookieHeader(event, settings) }
+        { "Set-Cookie": buildClearSessionCookieHeader(event, settings, slotToClear) }
       );
     }
 
@@ -158,7 +163,7 @@ export async function handler(event) {
         },
         event,
         settings,
-        { "Set-Cookie": buildSessionCookieHeader(token, event, settings) }
+        { "Set-Cookie": buildSessionCookieHeader(token, event, settings, safeUser.role) }
       );
     }
 

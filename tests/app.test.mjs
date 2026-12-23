@@ -320,6 +320,29 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   assert.equal(loginAdmin.statusCode, 200);
   const adminCookie = extractCookieHeader(loginAdmin);
 
+  // Verify two tabs in the SAME browser cookie jar (admin + user) do NOT overwrite each other!
+  const sharedJar = `${adminCookie}; ${memberCookie}`;
+  const tab1Health = await healthHandler({
+    httpMethod: "GET",
+    headers: { cookie: sharedJar, "x-session-slot": "admin" },
+  });
+  assert.equal(JSON.parse(tab1Health.body).user.role, "admin");
+  const tab2Health = await healthHandler({
+    httpMethod: "GET",
+    headers: { cookie: sharedJar, "x-session-slot": "user" },
+  });
+  assert.equal(JSON.parse(tab2Health.body).user.role, "user");
+  const tab1KeysCheck = await adminKeysHandler({
+    httpMethod: "GET",
+    headers: { cookie: sharedJar, "x-session-slot": "admin", "x-nf-client-connection-ip": "10.0.0.2" },
+  });
+  assert.equal(tab1KeysCheck.statusCode, 200);
+  const tab2KeysBlocked = await adminKeysHandler({
+    httpMethod: "GET",
+    headers: { cookie: sharedJar, "x-session-slot": "user", "x-nf-client-connection-ip": "10.0.0.1" },
+  });
+  assert.equal(tab2KeysBlocked.statusCode, 403);
+
   // Normal user CANNOT access /api/admin-keys or /api/verify-token
   for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
     const blocked = await adminKeysHandler({
