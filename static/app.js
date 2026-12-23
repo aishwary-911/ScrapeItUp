@@ -9,7 +9,7 @@ function getTabSlot() {
 }
 
 function setTabSlot(role) {
-  if (role === "admin" || role === "user") {
+  if (role === "admin" || role === "user" || role === "signed_out") {
     sessionStorage.setItem(TAB_SLOT_KEY, role);
   } else {
     sessionStorage.removeItem(TAB_SLOT_KEY);
@@ -494,7 +494,7 @@ async function handleAuthSubmit(event) {
 
 async function handleLogout() {
   await apiFetch("/api/auth?action=logout", { method: "POST" });
-  setTabSlot("");
+  setTabSlot("signed_out");
   el.authEmail.value = "";
   el.authPassword.value = "";
   state.inputMetaByUrl = {};

@@ -75,6 +75,10 @@ const BRIGHTDATA_SAMPLE = {
 };
 
 function extractCookieHeader(res) {
+  const multi = res.multiValueHeaders?.["Set-Cookie"] || res.multiValueHeaders?.["set-cookie"];
+  if (Array.isArray(multi) && multi.length > 0) {
+    return multi.map((c) => c.split(";")[0]).join("; ");
+  }
   const raw = res.headers?.["Set-Cookie"] || res.headers?.["set-cookie"] || "";
   return raw.split(";")[0];
 }
@@ -342,6 +346,25 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
     headers: { cookie: sharedJar, "x-session-slot": "user", "x-nf-client-connection-ip": "10.0.0.1" },
   });
   assert.equal(tab2KeysBlocked.statusCode, 403);
+  // Tab 2 logout clears default + user cookies; new tabs (no X-Session-Slot) see signed-out, while Admin Tab 1 stays signed in
+  const tab2Logout = await authHandler({
+    httpMethod: "POST",
+    headers: { cookie: sharedJar, "x-session-slot": "user", "x-nf-client-connection-ip": "10.0.0.1" },
+    queryStringParameters: { action: "logout" },
+  });
+  const logoutCookies = tab2Logout.multiValueHeaders?.["Set-Cookie"] || [];
+  assert.ok(logoutCookies.some((c) => c.includes("default=;") && c.includes("Max-Age=0")));
+  assert.ok(logoutCookies.some((c) => c.includes("session=;") && c.includes("Max-Age=0")));
+  assert.ok(logoutCookies.some((c) => c.includes("user=;") && c.includes("Max-Age=0")));
+  assert.equal(logoutCookies.some((c) => c.includes("scrapeitup_admin=")), false);
+
+  // Admin logs back out cleanly too; check new-tab (no header, no default cookie) is signed out
+  const tab1OnlyAdminCookie = extractCookieHeader(loginAdmin).split("; ").filter((p) => p.startsWith("scrapeitup_admin="))[0];
+  const newTabAfterLogout = await healthHandler({
+    httpMethod: "GET",
+    headers: { cookie: tab1OnlyAdminCookie }, // default cookie was cleared
+  });
+  assert.equal(JSON.parse(newTabAfterLogout.body).authenticated, false);
 
   // Normal user CANNOT access /api/admin-keys or /api/verify-token
   for (const method of ["GET", "POST", "PATCH", "DELETE"]) {

@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 
 import {
-  buildClearSessionCookieHeader,
-  buildSessionCookieHeader,
+  buildLoginSetCookies,
+  buildLogoutSetCookies,
   getRequestedSessionSlot,
   getSessionUser,
   hashPassword,
@@ -58,13 +58,20 @@ export async function handler(event) {
       const requestedSlot = getRequestedSessionSlot(event);
       const current = getSessionUser(event, settings);
       const slotToClear =
-        requestedSlot || (current?.role === "admin" ? "admin" : "user");
+        requestedSlot === "admin" || requestedSlot === "user"
+          ? requestedSlot
+          : current?.role === "admin"
+            ? "admin"
+            : current?.role === "user"
+              ? "user"
+              : "";
       return jsonResponse(
         200,
         { authenticated: false, user: null },
         event,
         settings,
-        { "Set-Cookie": buildClearSessionCookieHeader(event, settings, slotToClear) }
+        {},
+        { "Set-Cookie": buildLogoutSetCookies(event, settings, slotToClear) }
       );
     }
 
@@ -163,7 +170,8 @@ export async function handler(event) {
         },
         event,
         settings,
-        { "Set-Cookie": buildSessionCookieHeader(token, event, settings, safeUser.role) }
+        {},
+        { "Set-Cookie": buildLoginSetCookies(token, event, settings, safeUser.role) }
       );
     }
 

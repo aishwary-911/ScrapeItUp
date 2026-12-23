@@ -104,8 +104,15 @@ export function handlePreflight(event, settings) {
   };
 }
 
-export function jsonResponse(statusCode, payload, event = null, settings = null, extraHeaders = {}) {
-  return {
+export function jsonResponse(
+  statusCode,
+  payload,
+  event = null,
+  settings = null,
+  extraHeaders = {},
+  multiValueHeaders = null
+) {
+  const res = {
     statusCode,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -118,6 +125,10 @@ export function jsonResponse(statusCode, payload, event = null, settings = null,
     },
     body: JSON.stringify(payload),
   };
+  if (multiValueHeaders && Object.keys(multiValueHeaders).length > 0) {
+    res.multiValueHeaders = multiValueHeaders;
+  }
+  return res;
 }
 
 export function csvResponse(csvText, filename = "linkedin_profiles.csv", event = null, settings = null) {

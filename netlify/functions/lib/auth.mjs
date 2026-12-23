@@ -180,6 +180,7 @@ function cookieNameForSlot(slot, event, settings) {
   const https = isHttpsRequest(event, settings);
   if (slot === "admin") return https ? "__Host-scrapeitup_admin" : "scrapeitup_admin";
   if (slot === "user") return https ? "__Host-scrapeitup_user" : "scrapeitup_user";
+  if (slot === "default") return https ? "__Host-scrapeitup_default" : "scrapeitup_default";
   return https ? "__Host-scrapeitup_session" : "scrapeitup_session";
 }
 
@@ -187,7 +188,7 @@ export function getRequestedSessionSlot(event) {
   const raw =
     event?.headers?.["x-session-slot"] || event?.headers?.["X-Session-Slot"] || "";
   const clean = String(raw).trim().toLowerCase();
-  return clean === "admin" || clean === "user" ? clean : "";
+  return clean === "admin" || clean === "user" || clean === "signed_out" ? clean : "";
 }
 
 export function parseCookies(event) {
@@ -209,26 +210,58 @@ export function parseCookies(event) {
   return map;
 }
 
-export function buildSessionCookieHeader(token, event, settings, role = "user") {
+export function buildLoginSetCookies(token, event, settings, role = "user") {
   const slot = role === "admin" ? "admin" : "user";
-  const name = cookieNameForSlot(slot, event, settings);
   const secure = isHttpsRequest(event, settings) ? "; Secure" : "";
-  return `${name}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}${secure}`;
+  const sessionName = cookieNameForSlot(slot, event, settings);
+  const defaultName = cookieNameForSlot("default", event, settings);
+  return [
+    `${sessionName}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}${secure}`,
+    `${defaultName}=${slot}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}${secure}`,
+  ];
+}
+
+export function buildLogoutSetCookies(event, settings, slot = "") {
+  const secure = isHttpsRequest(event, settings) ? "; Secure" : "";
+  const clear = (name) => `${name}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`;
+  const cookies = [
+    clear(cookieNameForSlot("default", event, settings)),
+    clear(cookieNameForSlot("legacy", event, settings)),
+    clear("scrapeitup_session"),
+    clear("__Host-scrapeitup_session"),
+  ];
+  if (slot === "admin") {
+    cookies.unshift(clear(cookieNameForSlot("admin", event, settings)));
+  } else if (slot === "user") {
+    cookies.unshift(clear(cookieNameForSlot("user", event, settings)));
+  } else {
+    cookies.unshift(
+      clear(cookieNameForSlot("admin", event, settings)),
+      clear(cookieNameForSlot("user", event, settings))
+    );
+  }
+  return [...new Set(cookies)];
+}
+
+export function buildSessionCookieHeader(token, event, settings, role = "user") {
+  return buildLoginSetCookies(token, event, settings, role)[0];
 }
 
 export function buildClearSessionCookieHeader(event, settings, slot = "") {
-  const targetSlot = slot === "admin" || slot === "user" ? slot : "";
-  const name = cookieNameForSlot(targetSlot, event, settings);
-  const secure = isHttpsRequest(event, settings) ? "; Secure" : "";
-  return `${name}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure}`;
+  return buildLogoutSetCookies(event, settings, slot)[0];
 }
 
 export function getSessionUser(event, settings) {
   const cookies = parseCookies(event);
   const requestedSlot = getRequestedSessionSlot(event);
 
+  if (requestedSlot === "signed_out") {
+    return null;
+  }
+
   const adminToken = cookies["__Host-scrapeitup_admin"] || cookies["scrapeitup_admin"] || "";
   const userToken = cookies["__Host-scrapeitup_user"] || cookies["scrapeitup_user"] || "";
+  const defaultSlot = cookies["__Host-scrapeitup_default"] || cookies["scrapeitup_default"] || "";
   const legacyToken = cookies["__Host-scrapeitup_session"] || cookies["scrapeitup_session"] || "";
 
   if (requestedSlot === "admin") {
@@ -245,16 +278,19 @@ export function getSessionUser(event, settings) {
     return legacy && legacy.role !== "admin" ? legacy : null;
   }
 
-  // No explicit tab header (e.g. brand-new tab or direct client): pick newest valid session
-  const candidates = [
-    verifySessionToken(adminToken, settings),
-    verifySessionToken(userToken, settings),
-    verifySessionToken(legacyToken, settings),
-  ].filter(Boolean);
+  // Brand-new tab or client without X-Session-Slot header:
+  // Respect default slot cookie (cleared on Sign Out so new tabs stay logged out).
+  if (defaultSlot === "admin") {
+    const u = verifySessionToken(adminToken, settings);
+    if (u && u.role === "admin") return u;
+  } else if (defaultSlot === "user") {
+    const u = verifySessionToken(userToken, settings);
+    if (u) return u;
+  }
 
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => (b.iat || 0) - (a.iat || 0));
-  return candidates[0];
+  // Legacy single-cookie fallback (only if neither role cookie or if legacy token set directly)
+  const legacy = verifySessionToken(legacyToken, settings);
+  return legacy || null;
 }
 
 export function requireAuth(event, settings) {
