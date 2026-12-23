@@ -22,7 +22,8 @@ const COL_WIDTHS = [
   40, // Q: Scrap Status
   20, // R: Scrapped At
   36, // S: Headline
-  54, // T: Experience Location
+  34, // T: Experience Location
+  64, // U: Present Experience
 ];
 
 function escapeXml(value) {

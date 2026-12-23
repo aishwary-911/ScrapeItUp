@@ -263,9 +263,10 @@ function createExternalLink(href, label) {
   return a;
 }
 
-function createTextCell(text, className = "") {
+function createTextCell(text, className = "", selectable = false) {
   const td = document.createElement("td");
-  if (className) td.className = className;
+  const classes = [className, selectable ? "selectable-data" : ""].filter(Boolean).join(" ");
+  if (classes) td.className = classes;
   td.textContent = text;
   return td;
 }
@@ -813,7 +814,7 @@ function openDetailModal(title, flatProfile, rawProfile) {
     keyDiv.className = "detail-key";
     keyDiv.textContent = k;
     const valDiv = document.createElement("div");
-    valDiv.className = "detail-val";
+    valDiv.className = "detail-val selectable-data";
     valDiv.textContent = String(v);
     grid.append(keyDiv, valDiv);
   }
@@ -877,6 +878,7 @@ function renderResults(result) {
     );
 
     const nameTd = document.createElement("td");
+    nameTd.className = "selectable-data";
     const nameStrong = document.createElement("strong");
     nameStrong.textContent = rowObj["Full Name"] || profile.slug || "Unknown";
     nameTd.append(
@@ -886,6 +888,7 @@ function renderResults(result) {
     );
 
     const statusTd = document.createElement("td");
+    statusTd.className = "selectable-data";
     const badge = document.createElement("span");
     const matched = /matches|success/i.test(rowObj["Scrap Status"]);
     badge.className = matched ? "badge badge-cache" : "badge badge-warn";
@@ -893,6 +896,7 @@ function renderResults(result) {
     statusTd.appendChild(badge);
 
     const actionTd = document.createElement("td");
+    actionTd.className = "no-select";
     const inspectBtn = document.createElement("button");
     inspectBtn.type = "button";
     inspectBtn.className = "btn btn-ghost btn-sm inspect-btn";
@@ -903,18 +907,20 @@ function renderResults(result) {
     actionTd.appendChild(inspectBtn);
 
     tr.append(
-      createTextCell(rowObj["S.no"], "num"),
+      createTextCell(rowObj["S.no"], "num", true),
       nameTd,
-      createTextCell(rowObj["Email"] || "—"),
-      createTextCell(rowObj["Designation"] || "—"),
-      createTextCell(rowObj["Current Company"] || "—"),
-      createTextCell(rowObj["Employees"] || "—", "tabular"),
-      createTextCell(rowObj["Experience"] || "---"),
-      createTextCell(rowObj["Employment Type"] || "—"),
-      createTextCell(rowObj["Industry"] || "—"),
-      createTextCell(rowObj["Location"] || "—"),
+      createTextCell(rowObj["Email"] || "—", "", true),
+      createTextCell(rowObj["Designation"] || "—", "", true),
+      createTextCell(rowObj["Current Company"] || "—", "", true),
+      createTextCell(rowObj["Employees"] || "—", "tabular", true),
+      createTextCell(rowObj["Experience"] || "---", "", true),
+      createTextCell(rowObj["Employment Type"] || "—", "", true),
+      createTextCell(rowObj["Industry"] || "—", "", true),
+      createTextCell(rowObj["Location"] || "—", "", true),
+      createTextCell(rowObj["Experience Location"] || "—", "", true),
+      createTextCell(rowObj["Present Experience"] || "—", "", true),
       statusTd,
-      createTextCell(rowObj["Scrapped At"] || "—", "tabular"),
+      createTextCell(rowObj["Scrapped At"] || "—", "tabular", true),
       actionTd
     );
     el.resultsTbody.appendChild(tr);
@@ -1090,6 +1096,17 @@ async function fetchHealthQuietly() {
 /* ============================================================
    Exports & History
    ============================================================ */
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+
 async function handleExportSaved(format = "csv") {
   clearError();
   const res = await apiFetch(`/api/cache?format=${encodeURIComponent(format)}`);
@@ -1103,45 +1120,46 @@ async function handleExportSaved(format = "csv") {
     return;
   }
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = format === "xlsx" ? "linkedin_cached_profiles.xlsx" : "linkedin_cached_profiles.csv";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(
+    blob,
+    format === "xlsx" ? "linkedin_cached_profiles.xlsx" : "linkedin_cached_profiles.csv"
+  );
   showToast(format === "xlsx" ? "Saved Excel exported" : "Saved CSV exported");
 }
 
 async function handleDownloadExport(format = "csv") {
-  if (!state.lastResult || !state.lastResult.profiles.length) return;
+  clearError();
+  if (!state.lastResult || !state.lastResult.profiles.length) {
+    showToast("Extract profiles first before exporting.");
+    return;
+  }
+  const urls = state.lastResult.profiles
+    .map((p) => p?.normalized_url)
+    .filter(Boolean);
+  const payload =
+    urls.length > 0
+      ? { format, urls, input_metadata: state.inputMetaByUrl }
+      : { format, profiles: state.lastResult.profiles, input_metadata: state.inputMetaByUrl };
+
   const res = await apiFetch("/api/export-csv", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      format,
-      profiles: state.lastResult.profiles,
-      input_metadata: state.inputMetaByUrl,
-    }),
+    body: JSON.stringify(payload),
   });
   if (res.status === 401) {
     applyAuthGate(null);
     return;
   }
   if (!res.ok) {
-    showError(`Failed to generate ${format.toUpperCase()} file.`);
+    const errJson = await res.json().catch(() => ({}));
+    showError(errJson.detail || `Failed to generate ${format.toUpperCase()} file.`);
     return;
   }
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = format === "xlsx" ? "linkedin_profiles.xlsx" : "linkedin_profiles.csv";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(
+    blob,
+    format === "xlsx" ? "linkedin_profiles.xlsx" : "linkedin_profiles.csv"
+  );
   showToast(format === "xlsx" ? "Excel (.xlsx) downloaded" : "CSV downloaded");
 }
 
@@ -1149,14 +1167,7 @@ function handleDownloadJson() {
   if (!state.lastResult || !state.lastResult.profiles.length) return;
   const rawList = state.lastResult.profiles.map((p) => p.data);
   const blob = new Blob([JSON.stringify(rawList, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "linkedin_profiles.json";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, "linkedin_profiles.json");
   showToast("JSON downloaded");
 }
 
@@ -1186,9 +1197,11 @@ async function loadCacheTable() {
     const tr = document.createElement("tr");
 
     const urlTd = document.createElement("td");
+    urlTd.className = "selectable-data";
     urlTd.appendChild(createExternalLink(safeUrl, safeUrl));
 
     const actionTd = document.createElement("td");
+    actionTd.className = "no-select";
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn btn-danger btn-sm del-cache-btn";
@@ -1202,10 +1215,10 @@ async function loadCacheTable() {
 
     tr.append(
       urlTd,
-      createTextCell(flat["Full Name"] || "—"),
-      createTextCell(flat["Designation"] || "—"),
-      createTextCell(flat["Current Company"] || "—"),
-      createTextCell(flat["Scrapped At"] || "—", "tabular"),
+      createTextCell(flat["Full Name"] || "—", "", true),
+      createTextCell(flat["Designation"] || "—", "", true),
+      createTextCell(flat["Current Company"] || "—", "", true),
+      createTextCell(flat["Scrapped At"] || "—", "tabular", true),
       actionTd
     );
     el.cacheTbody.appendChild(tr);

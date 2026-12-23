@@ -98,6 +98,16 @@ body {
   background-color: var(--bg);
   min-height: 100vh;
   overflow-x: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+select,
+.selectable-data {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Tactile archival paper grain & faint drafting grid */

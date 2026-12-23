@@ -1,7 +1,7 @@
 /**
- * Exact 20-column structured spreadsheet formatter for ScrapeItUp CSV & Excel exports.
- * Columns A..T match the required report layout identically every time.
- * Supports Bright Data LinkedIn People Profiles v3 payloads (plus legacy variants).
+ * Exact 21-column structured spreadsheet formatter for ScrapeItUp CSV & Excel exports.
+ * Columns A..U match the required report layout identically every time.
+ * Supports Apify & Bright Data LinkedIn People Profiles payloads.
  */
 
 export const REPORT_HEADERS = [
@@ -25,6 +25,7 @@ export const REPORT_HEADERS = [
   "Scrapped At",
   "Headline",
   "Experience Location",
+  "Present Experience",
 ];
 
 const MONTHS = [
@@ -292,6 +293,18 @@ function computeScrapStatus(uploadedCompany, currentCompany, hasData) {
 
 function extractGeoUrnId(item, currentPos) {
   const candidates = [
+    currentPos?.geoUrn,
+    currentPos?.geo_urn,
+    currentPos?.locationUrn,
+    currentPos?.location_urn,
+    currentPos?.geoLocationUrn,
+    currentPos?.geoId,
+    currentPos?.geo_id,
+    currentPos?.geo?.urn,
+    currentPos?.geoLocation?.urn,
+    currentPos?.locationObj?.geoUrn,
+    currentPos?.location,
+    currentPos?.locationName,
     item?.geoUrn,
     item?.geo_urn,
     item?.locationUrn,
@@ -308,16 +321,8 @@ function extractGeoUrnId(item, currentPos) {
     item?.geoLocation?.urn,
     item?.geoLocation?.geoUrn,
     item?.locationObj?.geoUrn,
-    currentPos?.geoUrn,
-    currentPos?.geo_urn,
-    currentPos?.locationUrn,
-    currentPos?.location_urn,
-    currentPos?.geoLocationUrn,
-    currentPos?.geoId,
-    currentPos?.geo_id,
-    currentPos?.geo?.urn,
-    currentPos?.geoLocation?.urn,
-    currentPos?.locationObj?.geoUrn,
+    item?.experienceLocation,
+    item?.location,
   ];
 
   for (const raw of candidates) {
@@ -352,55 +357,188 @@ function extractGeoUrnId(item, currentPos) {
   return "";
 }
 
-function formatExperienceLocation(item, currentPos) {
-  const urnId = extractGeoUrnId(item, currentPos);
-  if (!urnId) return "";
-  return `https://www.linkedin.com/search/results/people/?geoUrn=["${urnId}"]`;
+const GEO_URN_NAMES = new Map([
+  ["103644278", "United States"],
+  ["101318387", "Florida, United States"],
+  ["102095887", "California, United States"],
+  ["105080838", "New York, United States"],
+  ["102748797", "Texas, United States"],
+  ["101282230", "Germany"],
+  ["102713980", "India"],
+  ["101165590", "United Kingdom"],
+  ["101174742", "Canada"],
+  ["101452733", "Australia"],
+  ["105015875", "France"],
+  ["102277331", "San Francisco, California, United States"],
+  ["103112676", "Chicago, Illinois, United States"],
+  ["102571732", "New York, New York, United States"],
+  ["102257491", "London, England, United Kingdom"],
+  ["100025096", "Toronto, Ontario, Canada"],
+  ["105214831", "Bengaluru, Karnataka, India"],
+  ["106164952", "Mumbai, Maharashtra, India"],
+  ["115702354", "Delhi, India"],
+  ["102454443", "Singapore"],
+  ["104305776", "United Arab Emirates"],
+]);
+
+function isCleanLocationText(raw) {
+  if (!raw || typeof raw !== "string") return false;
+  const s = raw.trim();
+  if (!s) return false;
+  if (/^https?:\/\//i.test(s) || /^urn:li:/i.test(s) || /geoUrn=/i.test(s)) return false;
+  if (/^\d+$/.test(s)) return false;
+  return true;
 }
 
-function pickCurrentPosition(item) {
+function resolveLocationNameCandidate(val) {
+  if (!val) return "";
+  if (typeof val === "string") return isCleanLocationText(val) ? val.trim() : "";
+  if (typeof val === "object") {
+    const picked = firstPresent(
+      val,
+      "defaultLocalizedName",
+      "defaultLocalizedNameWithoutCountryName",
+      "name",
+      "locationName",
+      "geoLocationName",
+      "location",
+      "label"
+    );
+    if (typeof picked === "string" && isCleanLocationText(picked)) return picked.trim();
+    const city = asCleanText(val.city);
+    const state = asCleanText(val.state || val.region || val.province);
+    const country = asCleanText(val.country || val.countryName || val.country_code);
+    const joined = [city, state, country].filter(isCleanLocationText).join(", ");
+    return joined;
+  }
+  return "";
+}
+
+function formatExperienceLocation(item, currentPos, companyObj, profileLocation = "") {
+  const textCandidates = [
+    currentPos?.locationName,
+    currentPos?.geoLocationName,
+    currentPos?.location,
+    currentPos?.geoLocation,
+    currentPos?.geo,
+    currentPos?.locationObj,
+    companyObj?.headquarters,
+    companyObj?.location,
+    item?.experienceLocation,
+    item?.experience_location,
+  ];
+
+  for (const cand of textCandidates) {
+    const resolved = resolveLocationNameCandidate(cand);
+    if (resolved) return resolved;
+  }
+
+  // Convert geoUrn numeric ID (or search URL containing geoUrn) into a real location name
+  const urnId = extractGeoUrnId(item, currentPos);
+  if (urnId && GEO_URN_NAMES.has(urnId)) {
+    return GEO_URN_NAMES.get(urnId);
+  }
+
+  if (isCleanLocationText(profileLocation)) {
+    return profileLocation.trim();
+  }
+  return "";
+}
+
+function flattenExperienceEntries(item) {
   const list =
     (Array.isArray(item?.experience) && item.experience.length > 0 ? item.experience : null) ||
     (Array.isArray(item?.experiences) && item.experiences.length > 0 ? item.experiences : null) ||
     (Array.isArray(item?.positions) && item.positions.length > 0 ? item.positions : null) ||
     (Array.isArray(item?.position) && item.position.length > 0 ? item.position : null);
 
-  if (!Array.isArray(list) || list.length === 0) return {};
-  const activeOuter =
-    list.find(
-      (p) =>
-        p &&
-        typeof p === "object" &&
-        (p.current ||
-          p.isCurrent ||
-          p.is_current ||
-          /^present$|^current$/i.test(String(p.end_date || p.endDate || "")))
-    ) || (typeof list[0] === "object" ? list[0] : {});
+  if (!Array.isArray(list) || list.length === 0) return [];
 
-  // LinkedIn groups multiple roles at one company into `outer.positions[]`
-  if (Array.isArray(activeOuter?.positions) && activeOuter.positions.length > 0) {
-    const innerActive =
-      activeOuter.positions.find(
-        (p) =>
-          p &&
-          typeof p === "object" &&
-          (p.current ||
-            p.isCurrent ||
-            p.is_current ||
-            /^present$|^current$/i.test(String(p.end_date || p.endDate || "")))
-      ) || activeOuter.positions[0];
-
-    return {
-      ...activeOuter,
-      ...(typeof innerActive === "object" ? innerActive : {}),
-      duration:
-        innerActive?.duration ||
-        innerActive?.duration_short ||
-        activeOuter?.duration ||
-        activeOuter?.duration_short,
-    };
+  const flat = [];
+  for (const outer of list) {
+    if (!outer || typeof outer !== "object") continue;
+    if (Array.isArray(outer.positions) && outer.positions.length > 0) {
+      for (const inner of outer.positions) {
+        if (!inner || typeof inner !== "object") continue;
+        flat.push({
+          ...outer,
+          ...inner,
+          companyName:
+            inner.companyName ||
+            inner.company_name ||
+            inner.company ||
+            outer.companyName ||
+            outer.company_name ||
+            outer.company ||
+            "",
+          duration: inner.duration || inner.duration_short || outer.duration || outer.duration_short,
+        });
+      }
+    } else {
+      flat.push(outer);
+    }
   }
-  return activeOuter || {};
+  return flat;
+}
+
+function isPresentRole(pos) {
+  if (!pos || typeof pos !== "object") return false;
+  if (pos.current || pos.isCurrent || pos.is_current) return true;
+  const end = String(pos.end_date ?? pos.endDate ?? pos.endedOn ?? pos.end ?? "").trim();
+  if (/^present$|^current$/i.test(end)) return true;
+  const hasStart = Boolean(pos.start_date || pos.startDate || pos.startedOn || pos.start || pos.timePeriod?.startDate);
+  return hasStart && !end;
+}
+
+function pickCurrentPosition(item) {
+  const all = flattenExperienceEntries(item);
+  if (all.length === 0) return {};
+  return all.find(isPresentRole) || all[0] || {};
+}
+
+function formatPresentExperience(item, companyObj, fallbackLocation = "") {
+  const all = flattenExperienceEntries(item);
+  let active = all.filter(isPresentRole);
+  if (active.length === 0 && all.length > 0) {
+    active = [all[0]];
+  }
+  if (active.length === 0) return "";
+
+  const parts = [];
+  for (const pos of active) {
+    const title = asCleanText(
+      firstPresent(pos, "title", "job_title", "jobTitle", "position", "role") ||
+        firstPresent(companyObj, "title", "position")
+    );
+    const company = asCleanText(
+      firstPresent(pos, "companyName", "company_name", "company", "organization") ||
+        firstPresent(companyObj, "name", "companyName", "company_name") ||
+        firstPresent(item, "current_company_name", "companyName")
+    );
+    const empType = asCleanText(firstPresent(pos, "employment_type", "employmentType", "type"));
+    const dateSpan = formatExperience(pos, item);
+    const duration = asCleanText(firstPresent(pos, "duration", "duration_short"));
+    const loc = formatExperienceLocation(item, pos, companyObj, fallbackLocation);
+    const desc = asCleanText(firstPresent(pos, "description", "summary"))
+      .replace(/\s+/g, " ")
+      .trim();
+
+    let header = title && company ? `${title} at ${company}` : title || company;
+    if (header && empType) header = `${header} (${empType})`;
+
+    const dateText =
+      dateSpan && dateSpan !== "---"
+        ? duration && !dateSpan.includes(duration)
+          ? `${dateSpan} (${duration})`
+          : dateSpan
+        : duration;
+
+    const segments = [header, dateText, loc, desc].filter(Boolean);
+    if (segments.length > 0) {
+      parts.push(segments.join(" | "));
+    }
+  }
+  return parts.join(" || ");
 }
 
 export function flattenProfile(
@@ -497,7 +635,12 @@ export function flattenProfile(
   );
   const scrappedAt = formatScrappedAt(fetchedAt || src.fetched_at || src.scrappedAt);
   const scrapStatus = computeScrapStatus(uploadedCompany, currentCompany, hasData);
-  const experienceLocation = hasData ? formatExperienceLocation(src, currentPos) : "";
+  const experienceLocation = hasData
+    ? formatExperienceLocation(src, currentPos, companyObj, location)
+    : "";
+  const presentExperience = hasData
+    ? formatPresentExperience(src, companyObj, location)
+    : "";
 
   const row = {
     "S.no": String(sNo),
@@ -520,6 +663,7 @@ export function flattenProfile(
     "Scrapped At": scrappedAt,
     Headline: headline,
     "Experience Location": experienceLocation,
+    "Present Experience": presentExperience,
   };
 
   const sanitized = {};

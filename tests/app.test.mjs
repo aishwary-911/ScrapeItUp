@@ -138,7 +138,7 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
   });
 
   assert.deepEqual(Object.keys(flat), REPORT_HEADERS);
-  assert.equal(REPORT_HEADERS.length, 20);
+  assert.equal(REPORT_HEADERS.length, 21);
   assert.equal(flat["Email"], "satya.nadella@microsoft.com");
   assert.equal(flat["First Name"], "Satya");
   assert.equal(flat["Last Name"], "Nadella");
@@ -151,10 +151,33 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
   assert.equal(flat["Industry"], "Software Development");
   assert.equal(flat["Location"], "Redmond, US");
   assert.equal(flat["Scrap Status"], "Uploaded company matches with scrapped company");
-  assert.equal(
-    flat["Experience Location"],
-    'https://www.linkedin.com/search/results/people/?geoUrn=["103644278"]'
+  assert.equal(flat["Experience Location"], "United States");
+  assert.ok(flat["Present Experience"].includes("Chairman and CEO at Microsoft (Full-time)"));
+  assert.ok(flat["Present Experience"].includes("February 2014 - Present"));
+
+  // Convert geoUrn URL directly into real location name when position has geoUrn URL
+  const flatGeoUrl = flattenProfile(
+    {
+      first_name: "Alex",
+      last_name: "Doe",
+      experience: [
+        {
+          title: "Director",
+          company: "Acme",
+          location: 'https://www.linkedin.com/search/results/people/?geoUrn=["101318387"]',
+          start_date: "2021-05",
+          end_date: "Present",
+          description: "Leads product ops",
+        },
+      ],
+    },
+    "https://www.linkedin.com/in/alexdoe",
+    { sNo: 2 }
   );
+  assert.equal(flatGeoUrl["Experience Location"], "Florida, United States");
+  assert.ok(flatGeoUrl["Present Experience"].includes("Director at Acme"));
+  assert.ok(flatGeoUrl["Present Experience"].includes("Florida, United States"));
+  assert.ok(flatGeoUrl["Present Experience"].includes("Leads product ops"));
 
   // Formula injection neutralized
   const dangerous = flattenProfile({ first_name: "=cmd|'/C calc'!A0" }, "", { sNo: 1 });
@@ -709,7 +732,7 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   assert.equal(switchRes.statusCode, 200);
   assert.equal(JSON.parse(switchRes.body).active_key_summary.name, "Backup Key Beta");
 
-  // Confirm member CSV/XLSX export still works
+  // Confirm member CSV/XLSX export works cleanly via both profiles[] and compact urls[]
   const csvRes = await exportCsvHandler({
     httpMethod: "POST",
     headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
@@ -719,6 +742,21 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   });
   assert.equal(csvRes.statusCode, 200);
   assert.ok(csvRes.body.startsWith("\uFEFF"));
+
+  const xlsxUrlRes = await exportCsvHandler({
+    httpMethod: "POST",
+    headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+    body: JSON.stringify({
+      format: "xlsx",
+      urls: ["https://www.linkedin.com/in/satyanadella"],
+      input_metadata: { "https://www.linkedin.com/in/satyanadella": { email: "satya@microsoft.com" } },
+    }),
+  });
+  assert.equal(xlsxUrlRes.statusCode, 200);
+  assert.equal(xlsxUrlRes.isBase64Encoded, true);
+  const xlsxOutBuf = Buffer.from(xlsxUrlRes.body, "base64");
+  const roundtrip = extractStructuredInputRows(readXlsxBuffer(xlsxOutBuf));
+  assert.equal(roundtrip.rows[0].email, "satya@microsoft.com");
 
   // Verify nested grouped experience[0].positions[] + _company enrichment mapping
   const groupedProfile = {

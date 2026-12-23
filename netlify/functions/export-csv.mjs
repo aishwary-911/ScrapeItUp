@@ -13,6 +13,7 @@ import {
   xlsxResponse,
 } from "./lib/http.mjs";
 import { enforceRateLimit } from "./lib/rateLimit.mjs";
+import { normalizeLinkedinUrl } from "./lib/url.mjs";
 import { profilesToXlsxBuffer } from "./lib/xlsx.mjs";
 
 export async function handler(event) {
@@ -26,26 +27,55 @@ export async function handler(event) {
 
   try {
     assertSameOriginOrAllowed(event, settings);
-    requireAuth(event, settings);
+    const user = requireAuth(event, settings);
     const store = createStoreFromSettings(settings);
 
     await enforceRateLimit({
       store,
       event,
       bucket: "export-csv",
-      limit: 30,
+      limit: 60,
       windowSec: settings.rateLimitWindowSec,
+      subject: user.id,
     });
 
-    const body = parseJsonBody(event, 1_500_000);
-    if (!Array.isArray(body.profiles) || body.profiles.length === 0) {
-      throw new HttpError(400, "profiles array is required.");
-    }
-    if (body.profiles.length > settings.maxExportRows) {
-      throw new HttpError(
-        400,
-        `Too many profiles in export (max ${settings.maxExportRows}).`
-      );
+    const body = parseJsonBody(event, 5_000_000);
+    let exportRecords = [];
+
+    if (Array.isArray(body.urls) && body.urls.length > 0) {
+      if (body.urls.length > settings.maxExportRows) {
+        throw new HttpError(
+          400,
+          `Too many profiles in export (max ${settings.maxExportRows}).`
+        );
+      }
+      const userSaved = await store.listUserProfiles(user.id);
+      const savedByUrl = new Map(userSaved.map((r) => [r.normalized_url, r]));
+
+      for (const raw of body.urls) {
+        const { normalizedUrl, slug } = normalizeLinkedinUrl(raw);
+        const hit =
+          savedByUrl.get(normalizedUrl) ||
+          (await store.getCachedProfile(normalizedUrl, Math.max(settings.cacheTtlDays, 365)));
+        exportRecords.push(
+          hit || {
+            normalized_url: normalizedUrl,
+            slug,
+            fetched_at: new Date().toISOString(),
+            data: {},
+          }
+        );
+      }
+    } else if (Array.isArray(body.profiles) && body.profiles.length > 0) {
+      if (body.profiles.length > settings.maxExportRows) {
+        throw new HttpError(
+          400,
+          `Too many profiles in export (max ${settings.maxExportRows}).`
+        );
+      }
+      exportRecords = body.profiles;
+    } else {
+      throw new HttpError(400, "urls or profiles array is required.");
     }
 
     const format = String(body.format || event.queryStringParameters?.format || "csv").toLowerCase();
@@ -55,11 +85,11 @@ export async function handler(event) {
         : {};
 
     if (format === "xlsx") {
-      const buffer = profilesToXlsxBuffer(body.profiles, metadataByUrl);
+      const buffer = profilesToXlsxBuffer(exportRecords, metadataByUrl);
       return xlsxResponse(buffer, "linkedin_profiles.xlsx", event, settings);
     }
 
-    const csvText = profilesToCsvString(body.profiles, metadataByUrl);
+    const csvText = profilesToCsvString(exportRecords, metadataByUrl);
     return csvResponse(csvText, "linkedin_profiles.csv", event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);
