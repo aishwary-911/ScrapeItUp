@@ -321,6 +321,7 @@ export function extractStructuredInputRows(matrix, maxRows = MAX_ROWS) {
   ]);
   const firstIdx = findHeaderIndex(headers, ["first name", "firstname", "given name", "first"]);
   const lastIdx = findHeaderIndex(headers, ["last name", "lastname", "surname", "family name", "last"]);
+  const fullNameIdx = findHeaderIndex(headers, ["full name", "fullname", "name"]);
   const compIdx = findHeaderIndex(headers, [
     "company",
     "company name",
@@ -329,6 +330,17 @@ export function extractStructuredInputRows(matrix, maxRows = MAX_ROWS) {
     "current company",
     "employer",
   ]);
+  const currentCompIdx = findHeaderIndex(headers, ["current company"]);
+  const desigIdx = findHeaderIndex(headers, ["designation", "title", "job title", "role", "position"]);
+  const empIdx = findHeaderIndex(headers, ["employees", "company size", "staff count"]);
+  const expIdx = findHeaderIndex(headers, ["experience"]);
+  const empTypeIdx = findHeaderIndex(headers, ["employment type"]);
+  const indIdx = findHeaderIndex(headers, ["industry"]);
+  const locIdx = findHeaderIndex(headers, ["location", "city"]);
+  const connIdx = findHeaderIndex(headers, ["number of connections", "connections", "connections count"]);
+  const headIdx = findHeaderIndex(headers, ["headline"]);
+  const expLocIdx = findHeaderIndex(headers, ["experience location"]);
+  const presExpIdx = findHeaderIndex(headers, ["present experience"]);
 
   const seen = new Set();
   const parsed = [];
@@ -369,12 +381,42 @@ export function extractStructuredInputRows(matrix, maxRows = MAX_ROWS) {
       email = foundEmail ? safeCleanEmail(foundEmail) : "";
     }
 
+    const readCell = (idx, maxLen = 250) =>
+      idx >= 0 ? String(cols[idx] || "").trim().slice(0, maxLen) : "";
+
+    let firstName = readCell(firstIdx, 120);
+    let lastName = readCell(lastIdx, 120);
+    const fullName = readCell(fullNameIdx, 160);
+    if (fullName && !firstName && !lastName) {
+      const tokens = fullName.split(/\s+/);
+      if (tokens[0]) firstName = tokens[0];
+      if (tokens.length > 1) lastName = tokens.slice(1).join(" ");
+    }
+
     parsed.push({
       url: normalized,
       email,
-      firstName: firstIdx >= 0 ? String(cols[firstIdx] || "").trim().slice(0, 120) : "",
-      lastName: lastIdx >= 0 ? String(cols[lastIdx] || "").trim().slice(0, 120) : "",
-      company: compIdx >= 0 ? String(cols[compIdx] || "").trim().slice(0, 160) : "",
+      firstName,
+      lastName,
+      company: readCell(compIdx, 160),
+      uploadedFields: {
+        email,
+        firstName,
+        lastName,
+        fullName,
+        company: readCell(compIdx, 160),
+        currentCompany: readCell(currentCompIdx, 160),
+        designation: readCell(desigIdx, 180),
+        employees: readCell(empIdx, 80),
+        experience: readCell(expIdx, 120),
+        employmentType: readCell(empTypeIdx, 80),
+        industry: readCell(indIdx, 120),
+        location: readCell(locIdx, 160),
+        connections: readCell(connIdx, 40),
+        headline: readCell(headIdx, 240),
+        experienceLocation: readCell(expLocIdx, 160),
+        presentExperience: readCell(presExpIdx, 500),
+      },
     });
   }
 

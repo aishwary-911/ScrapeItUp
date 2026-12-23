@@ -128,7 +128,7 @@ export async function handler(event) {
     if (event.httpMethod === "PATCH") {
       const body = parseJsonBody(event);
       const id = String(body.id || "").trim();
-      if (!id) throw new HttpError(400, "API key id is required.");
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new HttpError(400, "Valid API key id is required.");
 
       const patch = {};
       if (body.name !== undefined) patch.name = validateNameTag(body.name);
@@ -175,7 +175,9 @@ export async function handler(event) {
 
     if (event.httpMethod === "DELETE") {
       const id = String(event.queryStringParameters?.id || "").trim();
-      if (!id) throw new HttpError(400, "API key id query parameter is required.");
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) {
+        throw new HttpError(400, "Valid API key id query parameter is required.");
+      }
       const deleted = await store.deleteApiKey(id);
       if (!deleted) throw new HttpError(404, "API key not found.");
       const all = (await store.listApiKeys()).map(formatApiKeyPublic);

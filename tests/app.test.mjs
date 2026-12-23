@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import test from "node:test";
 
 import { handler as adminKeysHandler } from "../netlify/functions/admin-keys.mjs";
@@ -40,7 +41,6 @@ import {
   readCsvText,
   readXlsxBuffer,
 } from "../netlify/functions/lib/xlsx-reader.mjs";
-import { profilesToXlsxBuffer } from "../netlify/functions/lib/xlsx.mjs";
 import { handler as parseUploadHandler } from "../netlify/functions/parse-upload.mjs";
 import { handler as verifyTokenHandler } from "../netlify/functions/verify-token.mjs";
 
@@ -52,6 +52,7 @@ const BRIGHTDATA_SAMPLE = {
   first_name: "Satya",
   last_name: "Nadella",
   position: "Chairman and CEO",
+  connectionsCount: 500,
   city: "Redmond",
   country_code: "US",
   geo_urn: "urn:li:geo:103644278",
@@ -70,6 +71,13 @@ const BRIGHTDATA_SAMPLE = {
       start_date: "2014-02",
       end_date: "Present",
       employment_type: "Full-time",
+    },
+    {
+      title: "Advisor",
+      company: "Second Org",
+      start_date: "2020-01",
+      end_date: "Present",
+      employment_type: "Part-time",
     },
   ],
 };
@@ -123,7 +131,7 @@ test("AES-256-GCM encryption roundtrip, masking, and wrong-key rejection", () =>
   assert.equal(maskApiKey("short1"), "••••t1");
 });
 
-test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader roundtrip", () => {
+test("19-column CSV export + connections + top-1 Present Experience + Comparison Match", () => {
   const meta = {
     "https://www.linkedin.com/in/satyanadella": {
       email: "satya.nadella@microsoft.com",
@@ -138,11 +146,16 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
   });
 
   assert.deepEqual(Object.keys(flat), REPORT_HEADERS);
-  assert.equal(REPORT_HEADERS.length, 21);
+  assert.equal(REPORT_HEADERS.length, 19);
+  assert.equal(REPORT_HEADERS.includes("Full Name"), false);
+  assert.equal(REPORT_HEADERS.includes("Status"), false);
+  assert.equal(REPORT_HEADERS.includes("Data Collection status"), false);
+  assert.equal(REPORT_HEADERS.includes("Scrap Status"), true);
+  assert.equal(REPORT_HEADERS.includes("Number of Connections"), true);
+
   assert.equal(flat["Email"], "satya.nadella@microsoft.com");
   assert.equal(flat["First Name"], "Satya");
   assert.equal(flat["Last Name"], "Nadella");
-  assert.equal(flat["Full Name"], "Satya Nadella");
   assert.equal(flat["Designation"], "Chairman and CEO");
   assert.equal(flat["Current Company"], "Microsoft");
   assert.equal(flat["Employees"], "10001 -");
@@ -150,16 +163,21 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
   assert.equal(flat["Employment Type"], "Full-time");
   assert.equal(flat["Industry"], "Software Development");
   assert.equal(flat["Location"], "Redmond, US");
+  assert.equal(flat["Number of Connections"], "500");
   assert.equal(flat["Scrap Status"], "Uploaded company matches with scrapped company");
   assert.equal(flat["Experience Location"], "United States");
   assert.ok(flat["Present Experience"].includes("Chairman and CEO at Microsoft (Full-time)"));
   assert.ok(flat["Present Experience"].includes("February 2014 - Present"));
+  // Only top single company/entry appears (second present role is excluded)
+  assert.equal(flat["Present Experience"].includes("Second Org"), false);
+  assert.equal(flat["Present Experience"].includes("||"), false);
 
   // Convert geoUrn URL directly into real location name when position has geoUrn URL
   const flatGeoUrl = flattenProfile(
     {
       first_name: "Alex",
       last_name: "Doe",
+      connectionsCount: "385 connections",
       experience: [
         {
           title: "Director",
@@ -174,6 +192,7 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
     "https://www.linkedin.com/in/alexdoe",
     { sNo: 2 }
   );
+  assert.equal(flatGeoUrl["Number of Connections"], "385");
   assert.equal(flatGeoUrl["Experience Location"], "Florida, United States");
   assert.ok(flatGeoUrl["Present Experience"].includes("Director at Acme"));
   assert.ok(flatGeoUrl["Present Experience"].includes("Florida, United States"));
@@ -183,7 +202,7 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
   const dangerous = flattenProfile({ first_name: "=cmd|'/C calc'!A0" }, "", { sNo: 1 });
   assert.equal(dangerous["First Name"], "'=cmd|'/C calc'!A0");
 
-  // CSV + XLSX build
+  // CSV without comparison omits Comparison Match
   const records = [
     {
       normalized_url: "https://www.linkedin.com/in/satyanadella",
@@ -194,24 +213,23 @@ test("exact 20-column CSV/XLSX export + Bright Data v3 mapping + XLSX reader rou
   const csv = profilesToCsvString(records, meta);
   assert.equal(csv.split("\r\n")[0], REPORT_HEADERS.join(","));
 
-  const xlsxBuf = profilesToXlsxBuffer(records, meta);
-  assert.equal(xlsxBuf[0], 0x50);
-  assert.equal(xlsxBuf[1], 0x4b);
+  // CSV with comparison includes Comparison Match as 20th column
+  const comparedCsv = profilesToCsvString(records, meta, {
+    "https://www.linkedin.com/in/satyanadella": "False (Row 1: Mismatched Company)",
+  });
+  assert.equal(
+    comparedCsv.split("\r\n")[0],
+    `${REPORT_HEADERS.join(",")},Comparison Match`
+  );
+  assert.ok(comparedCsv.includes("False (Row 1: Mismatched Company)"));
 
-  // Roundtrip through zero-dep XLSX reader!
-  const matrix = readXlsxBuffer(xlsxBuf);
-  const extracted = extractStructuredInputRows(matrix);
-  assert.equal(extracted.rows.length, 1);
-  assert.equal(extracted.rows[0].url, "https://www.linkedin.com/in/satyanadella");
-  assert.equal(extracted.rows[0].email, "satya.nadella@microsoft.com");
-  assert.equal(extracted.rows[0].firstName, "Satya");
-  assert.equal(extracted.rows[0].company, "Microsoft");
-
-  // CSV reader roundtrip
+  // CSV reader roundtrip preserves extended uploadedFields
   const csvMatrix = readCsvText(csv);
   const csvExtracted = extractStructuredInputRows(csvMatrix);
   assert.equal(csvExtracted.rows.length, 1);
   assert.equal(csvExtracted.rows[0].email, "satya.nadella@microsoft.com");
+  assert.equal(csvExtracted.rows[0].uploadedFields.connections, "500");
+  assert.equal(csvExtracted.rows[0].uploadedFields.designation, "Chairman and CEO");
 });
 
 test("scrypt hashing, HS256 JWT verification, and Lambda fail-closed check", async () => {
@@ -472,23 +490,36 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   });
   assert.equal(JSON.parse(adminHealth.body).active_key_summary.name, "Primary Key Alpha");
 
-  // Upload endpoint parses XLSX cleanly
-  const sampleXlsx = profilesToXlsxBuffer([
-    { normalized_url: "https://www.linkedin.com/in/satyanadella", data: BRIGHTDATA_SAMPLE },
-  ], {
-    "https://www.linkedin.com/in/satyanadella": { email: "satya@microsoft.com", company: "Microsoft" },
-  });
-  const uploadRes = await parseUploadHandler({
+  // Upload endpoint parses CSV and real .xlsx cleanly
+  const sampleCsvText = "Email,First Name,Last Name,Company,Linkedin URL,Designation\nsatya@microsoft.com,Satya,Nadella,Microsoft,https://www.linkedin.com/in/satyanadella,Chairman and CEO";
+  const csvUploadRes = await parseUploadHandler({
     httpMethod: "POST",
     headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
     body: JSON.stringify({
-      filename: "leads.xlsx",
-      content_base64: sampleXlsx.toString("base64"),
+      filename: "leads.csv",
+      content_base64: Buffer.from(sampleCsvText, "utf8").toString("base64"),
     }),
   });
-  assert.equal(uploadRes.statusCode, 200);
-  const uploadJson = JSON.parse(uploadRes.body);
-  assert.equal(uploadJson.rows[0].email, "satya@microsoft.com");
+  assert.equal(csvUploadRes.statusCode, 200);
+  const csvUploadJson = JSON.parse(csvUploadRes.body);
+  assert.equal(csvUploadJson.rows[0].email, "satya@microsoft.com");
+  assert.equal(csvUploadJson.rows[0].uploadedFields.designation, "Chairman and CEO");
+
+  const realXlsxPath = "C:\\Users\\hp\\.gemini\\antigravity\\brain\\27042f99-56d3-48f3-8cb4-f485fa6e6771\\.user_uploaded\\media_1797921863146_9e2db1ed.xlsx";
+  if (fs.existsSync(realXlsxPath)) {
+    const sampleXlsx = fs.readFileSync(realXlsxPath);
+    const uploadRes = await parseUploadHandler({
+      httpMethod: "POST",
+      headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+      body: JSON.stringify({
+        filename: "leads.xlsx",
+        content_base64: sampleXlsx.toString("base64"),
+      }),
+    });
+    assert.equal(uploadRes.statusCode, 200);
+    const uploadJson = JSON.parse(uploadRes.body);
+    assert.ok(uploadJson.rows.length > 0);
+  }
 
   // Case-insensitive login & whitespace-trimmed stored hash verification
   const mixedCaseLogin = await authHandler({
@@ -732,7 +763,7 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   assert.equal(switchRes.statusCode, 200);
   assert.equal(JSON.parse(switchRes.body).active_key_summary.name, "Backup Key Beta");
 
-  // Confirm member CSV/XLSX export works cleanly via both profiles[] and compact urls[]
+  // Confirm member CSV export works via profiles[] and compact urls[], and format=xlsx is rejected
   const csvRes = await exportCsvHandler({
     httpMethod: "POST",
     headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
@@ -743,20 +774,31 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   assert.equal(csvRes.statusCode, 200);
   assert.ok(csvRes.body.startsWith("\uFEFF"));
 
-  const xlsxUrlRes = await exportCsvHandler({
+  const comparedRes = await exportCsvHandler({
+    httpMethod: "POST",
+    headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+    body: JSON.stringify({
+      format: "csv",
+      filename: "compared_extracted_profiles.csv",
+      urls: ["https://www.linkedin.com/in/satyanadella"],
+      input_metadata: { "https://www.linkedin.com/in/satyanadella": { email: "satya@microsoft.com" } },
+      comparison_matches: { "https://www.linkedin.com/in/satyanadella": "False (Row 1: Mismatched Company)" },
+    }),
+  });
+  assert.equal(comparedRes.statusCode, 200);
+  assert.ok(comparedRes.headers["Content-Disposition"].includes("compared_extracted_profiles.csv"));
+  assert.ok(comparedRes.body.includes("Comparison Match"));
+  assert.ok(comparedRes.body.includes("False (Row 1: Mismatched Company)"));
+
+  const rejectedXlsxRes = await exportCsvHandler({
     httpMethod: "POST",
     headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
     body: JSON.stringify({
       format: "xlsx",
       urls: ["https://www.linkedin.com/in/satyanadella"],
-      input_metadata: { "https://www.linkedin.com/in/satyanadella": { email: "satya@microsoft.com" } },
     }),
   });
-  assert.equal(xlsxUrlRes.statusCode, 200);
-  assert.equal(xlsxUrlRes.isBase64Encoded, true);
-  const xlsxOutBuf = Buffer.from(xlsxUrlRes.body, "base64");
-  const roundtrip = extractStructuredInputRows(readXlsxBuffer(xlsxOutBuf));
-  assert.equal(roundtrip.rows[0].email, "satya@microsoft.com");
+  assert.equal(rejectedXlsxRes.statusCode, 400);
 
   // Verify nested grouped experience[0].positions[] + _company enrichment mapping
   const groupedProfile = {

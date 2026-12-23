@@ -10,11 +10,9 @@ import {
   HttpError,
   jsonResponse,
   parseJsonBody,
-  xlsxResponse,
 } from "./lib/http.mjs";
 import { enforceRateLimit } from "./lib/rateLimit.mjs";
 import { normalizeLinkedinUrl } from "./lib/url.mjs";
-import { profilesToXlsxBuffer } from "./lib/xlsx.mjs";
 
 export async function handler(event) {
   const settings = getSettings();
@@ -79,18 +77,27 @@ export async function handler(event) {
     }
 
     const format = String(body.format || event.queryStringParameters?.format || "csv").toLowerCase();
+    if (format !== "csv") {
+      throw new HttpError(400, "Only CSV export is supported.");
+    }
+
     const metadataByUrl =
       body.input_metadata && typeof body.input_metadata === "object"
         ? body.input_metadata
         : {};
+    const comparisonByUrl =
+      body.comparison_matches && typeof body.comparison_matches === "object"
+        ? body.comparison_matches
+        : null;
 
-    if (format === "xlsx") {
-      const buffer = profilesToXlsxBuffer(exportRecords, metadataByUrl);
-      return xlsxResponse(buffer, "linkedin_profiles.xlsx", event, settings);
-    }
+    const requestedName = String(body.filename || "linkedin_profiles.csv").trim();
+    const downloadName =
+      requestedName === "compared_extracted_profiles.csv"
+        ? "compared_extracted_profiles.csv"
+        : "linkedin_profiles.csv";
 
-    const csvText = profilesToCsvString(exportRecords, metadataByUrl);
-    return csvResponse(csvText, "linkedin_profiles.csv", event, settings);
+    const csvText = profilesToCsvString(exportRecords, metadataByUrl, comparisonByUrl);
+    return csvResponse(csvText, downloadName, event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);
   }

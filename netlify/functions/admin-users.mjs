@@ -58,7 +58,7 @@ export async function handler(event) {
 
     if (event.httpMethod === "DELETE") {
       const id = String(event.queryStringParameters?.id || "").trim();
-      if (!id) throw new HttpError(400, "User id query parameter is required.");
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new HttpError(400, "Valid user id query parameter is required.");
       if (id === currentUser.id) {
         throw new HttpError(409, "You cannot delete your own signed-in admin account.");
       }

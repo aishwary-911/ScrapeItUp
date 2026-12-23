@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ScrapeItUp — LinkedIn Profile Extractor</title>
-  <meta name="description" content="ScrapeItUp structured LinkedIn profile extractor for CSV and Excel exports." />
+  <meta name="description" content="ScrapeItUp structured LinkedIn profile extractor for CSV exports." />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="ScrapeItUp" />
   <meta property="og:image" content="/og-image.png" />
@@ -41,7 +41,6 @@
         </nav>
         <span id="cache-count-pill" class="pill pill-accent">Saved: 0</span>
         <span id="header-user-email" class="muted"></span>
-        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" aria-pressed="false">Dark theme</button>
         <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign out</button>
       </div>
     </div>
@@ -58,7 +57,7 @@
               <h1 class="poster-headline">Structured <em>profiles</em>, ready for export.</h1>
               <p class="poster-caption">Invite-only workspace · v2</p>
             </div>
-            <div class="poster-mark" aria-hidden="true">XLSX</div>
+            <div class="poster-mark" aria-hidden="true">CSV</div>
           </div>
 
           <div class="auth-panel">
@@ -229,15 +228,34 @@
             </div>
 
             <div class="actions-bar">
-              <button type="submit" id="analyze-btn" class="btn btn-primary">
-                <span class="spinner hidden" id="analyze-spinner" aria-hidden="true"></span>
-                <span id="analyze-btn-text">Extract profiles</span>
-              </button>
+              <div class="extract-action-group">
+                <button type="submit" id="analyze-btn" class="btn btn-primary">
+                  <span class="spinner hidden" id="analyze-spinner" aria-hidden="true"></span>
+                  <span id="analyze-btn-text">Extract profiles</span>
+                </button>
+                <div id="extract-progress-wrap" class="progress-ring-wrap hidden" aria-live="polite" title="Extraction progress">
+                  <svg class="progress-ring" width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
+                    <circle class="progress-ring-track" cx="23" cy="23" r="19" />
+                    <circle id="extract-progress-circle" class="progress-ring-fill" cx="23" cy="23" r="19" />
+                  </svg>
+                  <span id="extract-progress-text" class="progress-ring-text tabular">0%</span>
+                </div>
+              </div>
               <button type="button" id="load-cache-btn" class="btn btn-secondary">Saved history</button>
-              <button type="button" id="export-all-xlsx-btn" class="btn btn-ghost">Export saved Excel</button>
               <button type="button" id="export-all-cache-btn" class="btn btn-ghost">Export saved CSV</button>
             </div>
           </form>
+
+          <div id="queue-panel" class="queue-panel hidden" aria-label="Extraction Queue">
+            <div class="queue-panel-head">
+              <div class="head-actions">
+                <strong>Extraction Queue</strong>
+                <span id="queue-count-pill" class="pill pill-accent">0 queued</span>
+              </div>
+              <button type="button" id="clear-queue-btn" class="btn btn-ghost btn-sm hidden">Clear queued</button>
+            </div>
+            <div id="queue-list" class="queue-list"></div>
+          </div>
 
           <div id="error-banner" class="alert alert-error hidden" role="alert"></div>
           <div id="skeleton-loader" class="skeleton-wrap hidden" aria-hidden="true">
@@ -253,10 +271,12 @@
               <h2 id="results-heading">Extracted Profiles</h2>
               <p id="run-summary" class="muted tabular" aria-live="polite"></p>
             </div>
-            <div class="head-actions">
-              <button type="button" id="download-json-btn" class="btn btn-ghost btn-sm">Download JSON</button>
+            <div class="head-actions compare-actions-wrap">
               <button type="button" id="download-csv-btn" class="btn btn-secondary btn-sm">Download CSV</button>
-              <button type="button" id="download-xlsx-btn" class="btn btn-primary btn-sm">Download Excel (.xlsx)</button>
+              <div class="compare-control">
+                <button type="button" id="compare-btn" class="btn btn-compare btn-sm">Compare</button>
+                <p id="compare-status-text" class="compare-status hidden" aria-live="polite"></p>
+              </div>
             </div>
           </div>
 
@@ -265,8 +285,11 @@
               <thead>
                 <tr>
                   <th class="num">S.no</th>
-                  <th>Full Name</th>
                   <th>Email</th>
+                  <th>First Name</th>
+                  <th>Last Name</th>
+                  <th>Company</th>
+                  <th>LinkedIn</th>
                   <th>Designation</th>
                   <th>Current Company</th>
                   <th>Employees</th>
@@ -274,10 +297,13 @@
                   <th>Employment Type</th>
                   <th>Industry</th>
                   <th>Location</th>
-                  <th>Experience Location</th>
-                  <th>Present Experience</th>
+                  <th>Number of Connections</th>
                   <th>Scrap Status</th>
                   <th>Scrapped At</th>
+                  <th>Headline</th>
+                  <th>Experience Location</th>
+                  <th>Present Experience</th>
+                  <th id="results-comparison-th" class="hidden">Comparison Match</th>
                   <th>Details</th>
                 </tr>
               </thead>
@@ -310,7 +336,7 @@
               <thead>
                 <tr>
                   <th>Profile URL</th>
-                  <th>Full Name</th>
+                  <th>Name</th>
                   <th>Designation</th>
                   <th>Current Company</th>
                   <th>Scrapped At</th>
@@ -457,10 +483,16 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div class="footer-brand">ScrapeItUp</div>
+      <div class="footer-brand-group">
+        <div class="footer-brand">ScrapeItUp</div>
+        <div class="footer-credits">
+          Credits: <strong>Aishwary Bhalwankar</strong> ·
+          <a href="https://aishwary4work.netlify.app" target="_blank" rel="noopener noreferrer">aishwary4work.netlify.app</a>
+        </div>
+      </div>
       <div class="footer-links">
-        <a href="/privacy.html">Privacy</a>
-        <a href="/terms.html">Terms</a>
+        <a href="/privacy.html" target="_blank" rel="noopener noreferrer">Privacy</a>
+        <a href="/terms.html" target="_blank" rel="noopener noreferrer">Terms</a>
       </div>
     </div>
   </footer>
@@ -527,6 +559,33 @@
       </div>
     </div>
   </div>
+
+  <!-- Refresh / Sign-Out Confirmation Modal -->
+  <div id="refresh-warning-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="refresh-warning-title" inert>
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <h3 id="refresh-warning-title">Refresh Warning</h3>
+        <button type="button" id="refresh-stay-x-btn" class="btn btn-ghost btn-sm" aria-label="Cancel refresh">Close</button>
+      </div>
+      <div class="modal-body">
+        <p class="refresh-warning-copy">Refreshing will sign you out and your progress will be gone. Do you want to continue?</p>
+        <div class="actions-bar mt-12">
+          <button type="button" id="refresh-confirm-btn" class="btn btn-danger btn-sm">Yes, refresh &amp; sign out</button>
+          <button type="button" id="refresh-cancel-btn" class="btn btn-secondary btn-sm">No, stay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Anti-Inspect Protection Overlay -->
+  <div id="inspect-shield" class="inspect-shield hidden" role="alert" aria-live="assertive">
+    <div class="inspect-shield-card">
+      <h2>Inspection Disabled</h2>
+      <p class="muted">Close browser developer tools and reload the workspace to continue.</p>
+    </div>
+  </div>
+
+  <button type="button" id="theme-toggle-btn" class="theme-fab hidden" aria-label="Switch to dark theme" aria-pressed="false" title="Toggle dark or light theme">🌙</button>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

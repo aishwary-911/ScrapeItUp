@@ -3,6 +3,7 @@ const MAX_POLL_WAIT_MS = 180000;
 const HOLD_CLEAR_MS = 1200;
 const THEME_STORAGE_KEY = "scrapeitup_theme";
 const TAB_SLOT_KEY = "scrapeitup_tab_slot";
+const RING_CIRCUMFERENCE = 2 * Math.PI * 19;
 
 function getTabSlot() {
   return sessionStorage.getItem(TAB_SLOT_KEY) || "";
@@ -33,12 +34,14 @@ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matc
 
 const state = {
   lastResult: null,
+  lastJobSourceRows: [],
+  comparisonResult: null,
   health: null,
   user: null,
   activeView: "workbench", // "workbench" | "admin-keys"
   inputMode: "manual", // "manual" | "upload"
-  manualEntries: [], // [{ url, email, firstName, lastName, company }]
-  uploadedRows: [], // [{ url, email, firstName, lastName, company }]
+  manualEntries: [], // [{ url, email, firstName, lastName, company, uploadedFields }]
+  uploadedRows: [], // [{ url, email, firstName, lastName, company, uploadedFields }]
   uploadedFileName: "",
   inputMetaByUrl: {},
   adminKeys: [],
@@ -46,6 +49,11 @@ const state = {
   activeModalRaw: null,
   toastTimer: null,
   isAnalyzing: false,
+  jobQueue: [],
+  activeJob: null,
+  queueWorkerRunning: false,
+  queueSeq: 0,
+  allowUnload: false,
 };
 
 const el = {
@@ -102,26 +110,33 @@ const el = {
   uploadPreviewWrap: document.getElementById("upload-preview-wrap"),
   uploadPreviewTbody: document.getElementById("upload-preview-tbody"),
 
-  // Analyze
+  // Analyze & Progress Ring & Queue
   scrapeCompany: document.getElementById("scrape-company"),
   bypassCache: document.getElementById("bypass-cache"),
   analyzeForm: document.getElementById("analyze-form"),
   analyzeBtn: document.getElementById("analyze-btn"),
   analyzeSpinner: document.getElementById("analyze-spinner"),
   analyzeBtnText: document.getElementById("analyze-btn-text"),
+  extractProgressWrap: document.getElementById("extract-progress-wrap"),
+  extractProgressCircle: document.getElementById("extract-progress-circle"),
+  extractProgressText: document.getElementById("extract-progress-text"),
+  queuePanel: document.getElementById("queue-panel"),
+  queueCountPill: document.getElementById("queue-count-pill"),
+  clearQueueBtn: document.getElementById("clear-queue-btn"),
+  queueList: document.getElementById("queue-list"),
   errorBanner: document.getElementById("error-banner"),
   skeletonLoader: document.getElementById("skeleton-loader"),
 
-  // Results
+  // Results & Compare
   resultsSection: document.getElementById("results-section"),
   runSummary: document.getElementById("run-summary"),
   resultsTbody: document.getElementById("results-tbody"),
+  resultsComparisonTh: document.getElementById("results-comparison-th"),
   downloadCsvBtn: document.getElementById("download-csv-btn"),
-  downloadXlsxBtn: document.getElementById("download-xlsx-btn"),
-  downloadJsonBtn: document.getElementById("download-json-btn"),
+  compareBtn: document.getElementById("compare-btn"),
+  compareStatusText: document.getElementById("compare-status-text"),
 
   // Exports & History buttons
-  exportAllXlsxBtn: document.getElementById("export-all-xlsx-btn"),
   exportAllCacheBtn: document.getElementById("export-all-cache-btn"),
   loadCacheBtn: document.getElementById("load-cache-btn"),
   cacheSection: document.getElementById("cache-section"),
@@ -160,7 +175,7 @@ const el = {
   addUserError: document.getElementById("add-user-error"),
   adminUsersTbody: document.getElementById("admin-users-tbody"),
 
-  // Modals
+  // Modals & Shield
   detailModal: document.getElementById("detail-modal"),
   modalTitle: document.getElementById("modal-title"),
   modalBody: document.getElementById("modal-body"),
@@ -183,6 +198,12 @@ const el = {
   editKeyCancelBtn: document.getElementById("edit-key-cancel-btn"),
   editKeyError: document.getElementById("edit-key-error"),
 
+  refreshWarningModal: document.getElementById("refresh-warning-modal"),
+  refreshStayXBtn: document.getElementById("refresh-stay-x-btn"),
+  refreshConfirmBtn: document.getElementById("refresh-confirm-btn"),
+  refreshCancelBtn: document.getElementById("refresh-cancel-btn"),
+
+  inspectShield: document.getElementById("inspect-shield"),
   toast: document.getElementById("toast"),
   steps: [
     document.getElementById("step-1"),
@@ -288,6 +309,83 @@ function buildProgressBar(value, max, extraClass = "") {
 }
 
 /* ============================================================
+   Progress Ring & Queue Rendering
+   ============================================================ */
+function updateExtractProgress(pct, visible = true) {
+  if (!el.extractProgressWrap || !el.extractProgressCircle || !el.extractProgressText) return;
+  if (!visible) {
+    el.extractProgressWrap.classList.add("hidden");
+    el.extractProgressWrap.classList.remove("is-complete");
+    return;
+  }
+  const safe = Math.min(100, Math.max(0, Math.round(Number(pct) || 0)));
+  const offset = RING_CIRCUMFERENCE * (1 - safe / 100);
+  el.extractProgressWrap.classList.remove("hidden");
+  el.extractProgressWrap.classList.toggle("is-complete", safe >= 100);
+  el.extractProgressCircle.style.strokeDashoffset = offset.toFixed(2);
+  el.extractProgressText.textContent = `${safe}%`;
+}
+
+function renderQueuePanel() {
+  if (!el.queuePanel || !el.queueList) return;
+  const queuedCount = state.jobQueue.length;
+  const hasAny = Boolean(state.activeJob) || queuedCount > 0;
+
+  el.queuePanel.classList.toggle("hidden", !hasAny);
+  el.clearQueueBtn.classList.toggle("hidden", queuedCount === 0);
+  el.queueCountPill.textContent = `${queuedCount} queued`;
+  el.queueList.replaceChildren();
+  if (!hasAny) return;
+
+  if (state.activeJob) {
+    const row = document.createElement("div");
+    row.className = "queue-item is-running";
+    const meta = document.createElement("div");
+    meta.className = "queue-item-meta";
+    const badge = document.createElement("span");
+    badge.className = "pill pill-accent";
+    badge.textContent = "Running";
+    const label = document.createElement("strong");
+    label.textContent = state.activeJob.label;
+    const count = document.createElement("span");
+    count.className = "muted tabular";
+    count.textContent = `${state.activeJob.urls.length} profile(s) · ${Math.round(state.activeJob.progress || 0)}%`;
+    meta.append(badge, label, count);
+    row.appendChild(meta);
+    el.queueList.appendChild(row);
+  }
+
+  state.jobQueue.forEach((job, idx) => {
+    const row = document.createElement("div");
+    row.className = "queue-item";
+    const meta = document.createElement("div");
+    meta.className = "queue-item-meta";
+    const badge = document.createElement("span");
+    badge.className = "pill";
+    badge.textContent = `Queued #${idx + 1}`;
+    const label = document.createElement("strong");
+    label.textContent = job.label;
+    const count = document.createElement("span");
+    count.className = "muted tabular";
+    count.textContent = `${job.urls.length} profile(s)`;
+    meta.append(badge, label, count);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-ghost btn-sm";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => {
+      state.jobQueue = state.jobQueue.filter((q) => q.id !== job.id);
+      renderQueuePanel();
+      showToast(`Removed "${job.label}" from queue`);
+    });
+
+    row.append(meta, removeBtn);
+    el.queueList.appendChild(row);
+  });
+}
+
+/* ============================================================
    Role-Aware Quota Banner & Active Key Bar
    ============================================================ */
 function updateQuotaUI(payload = null) {
@@ -300,10 +398,8 @@ function updateQuotaUI(payload = null) {
   const unavailable = Boolean(h.extraction_unavailable);
   const activeKey = admin ? h.active_key_summary || null : null;
 
-  // Header Admin tab visibility
   el.navAdminKeysBtn.classList.toggle("hidden", !admin);
 
-  // Compact Active Key Bar (ADMIN ONLY)
   if (admin && activeKey) {
     el.adminActiveKeyBar.classList.remove("hidden");
     el.wbActiveKeyName.textContent = activeKey.name;
@@ -323,7 +419,6 @@ function updateQuotaUI(payload = null) {
     el.adminActiveKeyBar.classList.add("hidden");
   }
 
-  // Warning Banner (Role-aware)
   el.limitWarningBanner.classList.remove("is-near");
   el.bannerSwitchKeyBtn.classList.add("hidden");
 
@@ -334,7 +429,6 @@ function updateQuotaUI(payload = null) {
       el.limitBannerText.textContent = `${formatNum(activeKey.total_used)} / ${formatNum(activeKey.monthly_limit)} profiles used. Switch to another API key immediately to avoid penalties.`;
       el.bannerSwitchKeyBtn.classList.remove("hidden");
     } else {
-      // Strictly neutral message for normal users (zero provider/key/count leakage)
       el.limitBannerTitle.textContent = "Monthly extraction limit reached";
       el.limitBannerText.textContent = "New extractions are paused. Please contact your administrator to continue.";
     }
@@ -360,6 +454,8 @@ function updateQuotaUI(payload = null) {
 }
 
 function applyTheme(signedIn) {
+  if (!el.themeToggleBtn) return;
+  el.themeToggleBtn.classList.toggle("hidden", !signedIn);
   if (!signedIn) {
     document.documentElement.removeAttribute("data-theme");
     return;
@@ -367,12 +463,16 @@ function applyTheme(signedIn) {
   const saved = localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
   if (saved === "dark") {
     document.documentElement.setAttribute("data-theme", "dark");
-    el.themeToggleBtn.textContent = "Light theme";
+    el.themeToggleBtn.textContent = "☀️";
+    el.themeToggleBtn.setAttribute("aria-label", "Switch to light theme");
     el.themeToggleBtn.setAttribute("aria-pressed", "true");
+    el.themeToggleBtn.title = "Switch to light theme";
   } else {
     document.documentElement.removeAttribute("data-theme");
-    el.themeToggleBtn.textContent = "Dark theme";
+    el.themeToggleBtn.textContent = "🌙";
+    el.themeToggleBtn.setAttribute("aria-label", "Switch to dark theme");
     el.themeToggleBtn.setAttribute("aria-pressed", "false");
+    el.themeToggleBtn.title = "Switch to dark theme";
   }
 }
 
@@ -421,13 +521,29 @@ function applyAuthGate(user) {
     el.cacheSection.classList.add("hidden");
     el.navAdminKeysBtn.classList.add("hidden");
     state.lastResult = null;
+    state.lastJobSourceRows = [];
+    state.comparisonResult = null;
+    state.jobQueue = [];
+    state.activeJob = null;
     state.adminKeys = [];
     state.adminUsers = [];
+    updateExtractProgress(0, false);
+    renderQueuePanel();
   }
 }
 
 async function fetchHealth() {
   try {
+    // Refresh always signs out the current user/admin cleanly
+    const navEntries = performance.getEntriesByType?.("navigation");
+    const navType = Array.isArray(navEntries) && navEntries[0] ? navEntries[0].type : "";
+    if (navType === "reload") {
+      await apiFetch("/api/auth?action=logout", { method: "POST" }).catch(() => {});
+      setTabSlot("signed_out");
+      applyAuthGate(null);
+      return;
+    }
+
     const res = await apiFetch("/api/health", {
       cache: "no-store",
     });
@@ -494,7 +610,8 @@ async function handleAuthSubmit(event) {
 }
 
 async function handleLogout() {
-  await apiFetch("/api/auth?action=logout", { method: "POST" });
+  state.allowUnload = true;
+  await apiFetch("/api/auth?action=logout", { method: "POST" }).catch(() => {});
   setTabSlot("signed_out");
   el.authEmail.value = "";
   el.authPassword.value = "";
@@ -502,6 +619,7 @@ async function handleLogout() {
   state.uploadedRows = [];
   state.uploadedFileName = "";
   applyAuthGate(null);
+  state.allowUnload = false;
   showToast("Signed out");
 }
 
@@ -524,9 +642,6 @@ function setInputMode(mode) {
 const EMAIL_TOKEN_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const LINKEDIN_TOKEN_RE = /(?:https?:\/\/)?(?:[\w-]+\.)?linkedin\.com\/in\/[^/?#\s,"';<>()[\]]+(?:\/[^\s,"';<>()[\]]*)?/gi;
 
-/**
- * Extracts LinkedIn profile URLs and pairs each with the nearest unused email in a line or paragraph.
- */
 function parseParagraphInputs(rawText) {
   const text = String(rawText || "");
   if (!text.trim()) return [];
@@ -587,6 +702,7 @@ function parseParagraphInputs(rawText) {
       firstName: "",
       lastName: "",
       company: "",
+      uploadedFields: chosenEmail ? { email: chosenEmail } : {},
     });
   }
 
@@ -722,7 +838,7 @@ async function handleSheetFile(file) {
 }
 
 /* ============================================================
-   Stepper & Extraction Flow
+   Stepper & Extraction Flow with Queue + Progress Ring
    ============================================================ */
 function updateStepper() {
   const inputCount =
@@ -744,9 +860,15 @@ function updateStepper() {
 
 function setLoading(loading, label = "Extracting…") {
   state.isAnalyzing = loading;
-  el.analyzeBtn.disabled = loading;
+  // Keep #analyzeBtn enabled so users can upload/paste next batch and queue it seamlessly!
+  el.analyzeBtn.disabled = false;
   el.analyzeSpinner.classList.toggle("hidden", !loading);
-  el.analyzeBtnText.textContent = loading ? label : "Extract profiles";
+  el.analyzeBtnText.textContent = loading ? "Add next to queue" : "Extract profiles";
+  if (loading && state.activeJob) {
+    el.analyzeBtn.title = label;
+  } else {
+    el.analyzeBtn.title = "";
+  }
   updateStepper();
 }
 
@@ -763,34 +885,44 @@ function buildInputPayload() {
       company: r.company || "",
     };
   }
-  return { urls, inputMeta };
+  const label =
+    state.inputMode === "upload"
+      ? state.uploadedFileName || `Uploaded sheet (${urls.length})`
+      : `Manual input (${urls.length})`;
+  return { urls, inputMeta, rows, label };
 }
 
 function mergeOrderedResults(startData, pollData) {
   const byUrl = new Map();
   const flatByUrl = new Map();
+  const rawByUrl = new Map();
 
   (startData.cached_profiles || []).forEach((p, i) => {
     byUrl.set(p.normalized_url, p);
     flatByUrl.set(p.normalized_url, (startData.flattened_cached_profiles || [])[i] || {});
+    rawByUrl.set(p.normalized_url, (startData.raw_scraped_cached || [])[i] || null);
   });
   (pollData.scraped_profiles || []).forEach((p, i) => {
     byUrl.set(p.normalized_url, p);
     flatByUrl.set(p.normalized_url, (pollData.flattened_scraped_profiles || [])[i] || {});
+    rawByUrl.set(p.normalized_url, (pollData.raw_scraped_scraped || [])[i] || null);
   });
 
   const profiles = [];
   const flattened_profiles = [];
+  const raw_scraped_profiles = [];
   for (const normUrl of startData.ordered_urls || []) {
     if (byUrl.has(normUrl)) {
       profiles.push(byUrl.get(normUrl));
       flattened_profiles.push(flatByUrl.get(normUrl));
+      raw_scraped_profiles.push(rawByUrl.get(normUrl));
     }
   }
 
   return {
     profiles,
     flattened_profiles,
+    raw_scraped_profiles,
     cached_count: (startData.cached_profiles || []).length,
     scraped_count: (pollData.scraped_profiles || []).length,
     missing_urls: pollData.missing_urls || [],
@@ -843,6 +975,11 @@ function renderResults(result) {
   }
   el.runSummary.textContent = summaryParts.join(" · ");
 
+  const showComparisonCol = Boolean(state.comparisonResult?.hasMismatches);
+  if (el.resultsComparisonTh) {
+    el.resultsComparisonTh.classList.toggle("hidden", !showComparisonCol);
+  }
+
   el.resultsTbody.replaceChildren();
   result.profiles.forEach((profile, idx) => {
     const serverFlat = result.flattened_profiles[idx] || {};
@@ -877,15 +1014,9 @@ function renderResults(result) {
       sanitizeHttpUrl(profile.normalized_url, "#")
     );
 
-    const nameTd = document.createElement("td");
-    nameTd.className = "selectable-data";
-    const nameStrong = document.createElement("strong");
-    nameStrong.textContent = rowObj["Full Name"] || profile.slug || "Unknown";
-    nameTd.append(
-      nameStrong,
-      document.createElement("br"),
-      createExternalLink(safeProfileUrl, "LinkedIn URL")
-    );
+    const urlTd = document.createElement("td");
+    urlTd.className = "selectable-data";
+    urlTd.appendChild(createExternalLink(safeProfileUrl, "LinkedIn URL"));
 
     const statusTd = document.createElement("td");
     statusTd.className = "selectable-data";
@@ -901,15 +1032,21 @@ function renderResults(result) {
     inspectBtn.type = "button";
     inspectBtn.className = "btn btn-ghost btn-sm inspect-btn";
     inspectBtn.textContent = "View all";
+    const modalLabel =
+      [rowObj["First Name"], rowObj["Last Name"]].filter(Boolean).join(" ") ||
+      profile.normalized_url;
     inspectBtn.addEventListener("click", () => {
-      openDetailModal(rowObj["Full Name"] || profile.normalized_url, rowObj, profile.data);
+      openDetailModal(modalLabel, rowObj, profile.data);
     });
     actionTd.appendChild(inspectBtn);
 
-    tr.append(
+    const cells = [
       createTextCell(rowObj["S.no"], "num", true),
-      nameTd,
       createTextCell(rowObj["Email"] || "—", "", true),
+      createTextCell(rowObj["First Name"] || "—", "", true),
+      createTextCell(rowObj["Last Name"] || "—", "", true),
+      createTextCell(rowObj["Company"] || "—", "", true),
+      urlTd,
       createTextCell(rowObj["Designation"] || "—", "", true),
       createTextCell(rowObj["Current Company"] || "—", "", true),
       createTextCell(rowObj["Employees"] || "—", "tabular", true),
@@ -917,12 +1054,31 @@ function renderResults(result) {
       createTextCell(rowObj["Employment Type"] || "—", "", true),
       createTextCell(rowObj["Industry"] || "—", "", true),
       createTextCell(rowObj["Location"] || "—", "", true),
-      createTextCell(rowObj["Experience Location"] || "—", "", true),
-      createTextCell(rowObj["Present Experience"] || "—", "", true),
+      createTextCell(rowObj["Number of Connections"] || "—", "tabular", true),
       statusTd,
       createTextCell(rowObj["Scrapped At"] || "—", "tabular", true),
-      actionTd
-    );
+      createTextCell(rowObj["Headline"] || "—", "", true),
+      createTextCell(rowObj["Experience Location"] || "—", "", true),
+      createTextCell(rowObj["Present Experience"] || "—", "", true),
+    ];
+
+    if (showComparisonCol) {
+      const compVal =
+        state.comparisonResult.byUrl[profile.normalized_url] ??
+        state.comparisonResult.byUrl[normUrl] ??
+        "True";
+      rowObj["Comparison Match"] = compVal;
+      const compTd = createTextCell(compVal, "", true);
+      if (compVal.startsWith("False")) {
+        compTd.classList.add("status-err");
+      } else {
+        compTd.classList.add("status-ok");
+      }
+      cells.push(compTd);
+    }
+
+    cells.push(actionTd);
+    tr.append(...cells);
     el.resultsTbody.appendChild(tr);
   });
 
@@ -932,8 +1088,8 @@ function renderResults(result) {
   updateStepper();
 }
 
-async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
-  setLoading(true, `${batchLabel}Checking cache…`);
+async function runSingleBatch(batchUrls, inputMeta, onProgress) {
+  onProgress?.(8);
 
   const startRes = await apiFetch("/api/analyze-start", {
     method: "POST",
@@ -941,8 +1097,8 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
     body: JSON.stringify({
       urls: batchUrls,
       input_metadata: inputMeta,
-      bypass_cache: el.bypassCache.checked,
-      scrape_company: Boolean(el.scrapeCompany?.checked ?? true),
+      bypass_cache: state.activeJob?.bypassCache ?? el.bypassCache.checked,
+      scrape_company: state.activeJob?.scrapeCompany ?? Boolean(el.scrapeCompany?.checked ?? true),
     }),
   });
 
@@ -961,23 +1117,28 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
   updateQuotaUI(startData);
 
   if (!startData.run_id) {
+    onProgress?.(100);
     return mergeOrderedResults(startData, {
       scraped_profiles: [],
       flattened_scraped_profiles: [],
+      raw_scraped_scraped: [],
       missing_urls: [],
     });
   }
 
+  onProgress?.(22);
   const startedAt = Date.now();
-  while (true) {
-    const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-    setLoading(true, `${batchLabel}Extracting (${elapsedSec}s)…`);
+  let pollTicks = 0;
 
+  while (true) {
     if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
       throw new Error("Timed out waiting for extraction to complete.");
     }
 
     await sleep(POLL_INTERVAL_MS);
+    pollTicks += 1;
+    const simulated = Math.min(92, 24 + Math.round((1 - Math.exp(-pollTicks / 5)) * 68));
+    onProgress?.(simulated);
 
     const statusRes = await apiFetch("/api/analyze-status", {
       method: "POST",
@@ -999,35 +1160,35 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
     }
 
     if (pollData.status === "SUCCEEDED") {
+      onProgress?.(100);
       updateQuotaUI(pollData);
       return mergeOrderedResults(startData, pollData);
     }
   }
 }
 
-async function handleAnalyze(event) {
-  event.preventDefault();
-  clearError();
-
-  const { urls, inputMeta } = buildInputPayload();
-  if (urls.length === 0) {
-    showError(
-      state.inputMode === "upload"
-        ? "Upload an .xlsx or .csv file containing LinkedIn profile URLs."
-        : "Paste at least one LinkedIn profile URL.",
-      state.inputMode === "upload" ? el.uploadDropzone : el.manualParagraphInput
-    );
-    return;
+async function executeQueuedJob(job) {
+  state.activeJob = job;
+  job.status = "running";
+  job.progress = 3;
+  state.comparisonResult = null;
+  if (el.compareStatusText) {
+    el.compareStatusText.textContent = "";
+    el.compareStatusText.className = "compare-status hidden";
   }
 
-  state.inputMetaByUrl = inputMeta;
+  renderQueuePanel();
+  updateExtractProgress(3, true);
+  setLoading(true, `Running ${job.label}…`);
+
+  state.inputMetaByUrl = job.inputMeta;
+  state.lastJobSourceRows = job.sourceRows;
+
   const batchSize = Math.max(1, Math.min(Number(state.health?.max_urls_per_run) || 25, 50));
   const chunks = [];
-  for (let i = 0; i < urls.length; i += batchSize) {
-    chunks.push(urls.slice(i, i + batchSize));
+  for (let i = 0; i < job.urls.length; i += batchSize) {
+    chunks.push(job.urls.slice(i, i + batchSize));
   }
-
-  setLoading(true, "Checking cache…");
 
   const skeletonTimer = setTimeout(() => {
     if (state.isAnalyzing) el.skeletonLoader.classList.remove("hidden");
@@ -1036,6 +1197,7 @@ async function handleAnalyze(event) {
   const combined = {
     profiles: [],
     flattened_profiles: [],
+    raw_scraped_profiles: [],
     cached_count: 0,
     scraped_count: 0,
     missing_urls: [],
@@ -1044,12 +1206,18 @@ async function handleAnalyze(event) {
 
   try {
     for (let i = 0; i < chunks.length; i += 1) {
-      const label = chunks.length > 1 ? `Batch ${i + 1}/${chunks.length} · ` : "";
-      const batchResult = await runSingleBatch(chunks[i], inputMeta, label);
+      const batchResult = await runSingleBatch(chunks[i], job.inputMeta, (chunkPct) => {
+        const overall = Math.round(((i + chunkPct / 100) / chunks.length) * 100);
+        job.progress = overall;
+        updateExtractProgress(overall, true);
+        renderQueuePanel();
+      });
+
       if (batchResult?.abortedAuth) return;
 
       combined.profiles.push(...(batchResult.profiles || []));
       combined.flattened_profiles.push(...(batchResult.flattened_profiles || []));
+      combined.raw_scraped_profiles.push(...(batchResult.raw_scraped_profiles || []));
       combined.cached_count += batchResult.cached_count || 0;
       combined.scraped_count += batchResult.scraped_count || 0;
       combined.missing_urls.push(...(batchResult.missing_urls || []));
@@ -1062,14 +1230,22 @@ async function handleAnalyze(event) {
       }
     }
 
-    showToast(
-      combined.scraped_count > 0
-        ? `Extracted ${combined.profiles.length} profile(s)`
-        : "Loaded from cache"
-    );
+    job.progress = 100;
+    updateExtractProgress(100, true);
+
+    if (combined.profiles.length > 0) {
+      // Auto-download CSV upon completion for each finished batch
+      await handleDownloadExport("csv", { isAuto: true });
+      showToast(
+        combined.scraped_count > 0
+          ? `Extracted ${combined.profiles.length} profile(s) · CSV auto-downloaded`
+          : `Loaded ${combined.profiles.length} cached profile(s) · CSV auto-downloaded`
+      );
+    }
   } catch (err) {
     if (combined.profiles.length > 0) {
       renderResults(combined);
+      await handleDownloadExport("csv", { isAuto: true });
       showError(`${err.message} (${combined.profiles.length} completed profile(s) kept below.)`);
     } else {
       showError(err.message);
@@ -1077,8 +1253,71 @@ async function handleAnalyze(event) {
   } finally {
     clearTimeout(skeletonTimer);
     el.skeletonLoader.classList.add("hidden");
-    setLoading(false);
+    state.activeJob = null;
+    renderQueuePanel();
   }
+}
+
+async function processQueueWorker() {
+  if (state.queueWorkerRunning) return;
+  state.queueWorkerRunning = true;
+  try {
+    while (state.jobQueue.length > 0 && state.user) {
+      const nextJob = state.jobQueue.shift();
+      await executeQueuedJob(nextJob);
+    }
+  } finally {
+    state.queueWorkerRunning = false;
+    state.activeJob = null;
+    setLoading(false);
+    renderQueuePanel();
+  }
+}
+
+function handleAnalyze(event) {
+  event.preventDefault();
+  clearError();
+
+  const { urls, inputMeta, rows, label } = buildInputPayload();
+  if (urls.length === 0) {
+    showError(
+      state.inputMode === "upload"
+        ? "Upload an .xlsx or .csv file containing LinkedIn profile URLs."
+        : "Paste at least one LinkedIn profile URL.",
+      state.inputMode === "upload" ? el.uploadDropzone : el.manualParagraphInput
+    );
+    return;
+  }
+
+  const wasBusy = state.queueWorkerRunning || Boolean(state.activeJob);
+  state.jobQueue.push({
+    id: ++state.queueSeq,
+    label,
+    urls,
+    inputMeta,
+    sourceRows: rows.map((r) => ({ ...r, uploadedFields: { ...(r.uploadedFields || {}) } })),
+    scrapeCompany: Boolean(el.scrapeCompany?.checked ?? true),
+    bypassCache: Boolean(el.bypassCache?.checked),
+    status: "queued",
+    progress: 0,
+  });
+
+  // Clear current input draft so the user can immediately queue another file or batch
+  if (state.inputMode === "upload") {
+    state.uploadedRows = [];
+    state.uploadedFileName = "";
+    el.uploadSkippedText.textContent = "";
+    renderUploadPreview();
+  } else {
+    el.manualParagraphInput.value = "";
+    renderManualPreview();
+  }
+
+  renderQueuePanel();
+  if (wasBusy) {
+    showToast(`Queued "${label}" (${state.jobQueue.length} waiting)`);
+  }
+  processQueueWorker();
 }
 
 async function fetchHealthQuietly() {
@@ -1094,7 +1333,181 @@ async function fetchHealthQuietly() {
 }
 
 /* ============================================================
-   Exports & History
+   Compare Feature (Uploaded vs Extracted Row & Column-Wise)
+   ============================================================ */
+function normTextCompare(val) {
+  return String(val || "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normCompanyCompare(val) {
+  return String(val || "")
+    .toLowerCase()
+    .replace(/\b(inc|incorporated|llc|ltd|limited|corp|corporation|pvt|co|company)\b\.?/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stringsMatchLoose(upVal, extVal, mode = "exact") {
+  const a = mode === "company" ? normCompanyCompare(upVal) : normTextCompare(upVal);
+  const b = mode === "company" ? normCompanyCompare(extVal) : normTextCompare(extVal);
+  if (!a || !b) return true;
+  if (a === b) return true;
+  if (mode === "company" || mode === "fuzzy") {
+    return a.includes(b) || b.includes(a);
+  }
+  return false;
+}
+
+function getClientRawExtracted(profile, flat, serverRaw) {
+  if (serverRaw && typeof serverRaw === "object") {
+    return serverRaw;
+  }
+  const src = profile?.data || {};
+  let firstName = String(src.first_name || src.firstName || "").trim();
+  let lastName = String(src.last_name || src.lastName || "").trim();
+  const fullName = String(src.full_name || src.fullName || src.name || "").trim();
+  if (fullName && (!firstName || !lastName)) {
+    const tokens = fullName.split(/\s+/);
+    if (!firstName && tokens[0]) firstName = tokens[0];
+    if (!lastName && tokens.length > 1) lastName = tokens.slice(1).join(" ");
+  }
+  return {
+    email: String(src.email || src.workEmail || src.contactEmail || "").trim(),
+    firstName,
+    lastName,
+    fullName: fullName || `${firstName} ${lastName}`.trim(),
+    currentCompany: flat["Current Company"] || "",
+    designation: flat["Designation"] || "",
+    employees: flat["Employees"] || "",
+    experience: flat["Experience"] || "",
+    employmentType: flat["Employment Type"] || "",
+    industry: flat["Industry"] || "",
+    location: flat["Location"] || "",
+    connections: flat["Number of Connections"] || "",
+    headline: flat["Headline"] || "",
+    experienceLocation: flat["Experience Location"] || "",
+    presentExperience: flat["Present Experience"] || "",
+  };
+}
+
+async function handleCompare() {
+  clearError();
+  if (!state.lastResult || !state.lastResult.profiles.length) {
+    showToast("Extract profiles first before comparing.");
+    return;
+  }
+
+  const sourceByUrl = new Map();
+  for (const row of state.lastJobSourceRows || []) {
+    if (row?.url) sourceByUrl.set(row.url.toLowerCase(), row);
+  }
+
+  if (sourceByUrl.size === 0) {
+    el.compareStatusText.textContent = "No uploaded input rows available to compare.";
+    el.compareStatusText.className = "compare-status";
+    el.compareStatusText.classList.remove("hidden");
+    return;
+  }
+
+  const comparisonByUrl = {};
+  let mismatchRowCount = 0;
+
+  state.lastResult.profiles.forEach((profile, idx) => {
+    const normUrl = String(profile.normalized_url || "");
+    const flat = state.lastResult.flattened_profiles[idx] || {};
+    const serverRaw = (state.lastResult.raw_scraped_profiles || [])[idx] || null;
+    const ext = getClientRawExtracted(profile, flat, serverRaw);
+    const srcRow = sourceByUrl.get(normUrl.toLowerCase()) || state.lastJobSourceRows[idx] || {};
+    const up = srcRow.uploadedFields || srcRow;
+
+    const mismatches = [];
+
+    // Name comparison (First Name / Last Name / Full Name)
+    let nameMismatch = false;
+    if (up.firstName && ext.firstName && !stringsMatchLoose(up.firstName, ext.firstName)) {
+      nameMismatch = true;
+    }
+    if (up.lastName && ext.lastName && !stringsMatchLoose(up.lastName, ext.lastName)) {
+      nameMismatch = true;
+    }
+    if (!up.firstName && !up.lastName && up.fullName && ext.fullName) {
+      if (!stringsMatchLoose(up.fullName, ext.fullName)) nameMismatch = true;
+    }
+    if (nameMismatch) mismatches.push("Mismatched Name");
+
+    // Email (compare only if both uploaded and extracted are non-empty)
+    if (up.email && ext.email && !stringsMatchLoose(up.email, ext.email)) {
+      mismatches.push("Mismatched Email");
+    }
+
+    // Company (uploaded Company/Current Company vs extracted Current Company)
+    const upCompany = up.currentCompany || up.company || "";
+    if (upCompany && ext.currentCompany && !stringsMatchLoose(upCompany, ext.currentCompany, "company")) {
+      mismatches.push("Mismatched Company");
+    }
+
+    // Any extra overlapping columns in uploaded CSV/XLSX
+    const extraChecks = [
+      ["designation", "Designation", "fuzzy"],
+      ["employees", "Employees", "exact"],
+      ["experience", "Experience", "fuzzy"],
+      ["employmentType", "Employment Type", "fuzzy"],
+      ["industry", "Industry", "fuzzy"],
+      ["location", "Location", "fuzzy"],
+      ["connections", "Number of Connections", "exact"],
+      ["headline", "Headline", "fuzzy"],
+      ["experienceLocation", "Experience Location", "fuzzy"],
+      ["presentExperience", "Present Experience", "fuzzy"],
+    ];
+
+    for (const [key, label, mode] of extraChecks) {
+      const upVal = up[key];
+      const extVal = ext[key];
+      if (upVal && extVal && extVal !== "---" && !stringsMatchLoose(upVal, extVal, mode)) {
+        mismatches.push(`Mismatched ${label}`);
+      }
+    }
+
+    if (mismatches.length > 0) {
+      mismatchRowCount += 1;
+      comparisonByUrl[normUrl] = `False (Row ${idx + 1}: ${mismatches.join(", ")})`;
+    } else {
+      comparisonByUrl[normUrl] = "True";
+    }
+  });
+
+  if (mismatchRowCount === 0) {
+    state.comparisonResult = null;
+    renderResults(state.lastResult);
+    el.compareStatusText.textContent = "No mismatches found. All uploaded and extracted values match.";
+    el.compareStatusText.className = "compare-status is-match";
+    showToast("Comparison complete: No mismatches found");
+    return;
+  }
+
+  state.comparisonResult = {
+    hasMismatches: true,
+    mismatchCount: mismatchRowCount,
+    byUrl: comparisonByUrl,
+  };
+  renderResults(state.lastResult);
+
+  el.compareStatusText.textContent = `Mismatch found in ${mismatchRowCount} of ${state.lastResult.profiles.length} row(s).`;
+  el.compareStatusText.className = "compare-status is-mismatch";
+
+  await handleDownloadExport("csv", {
+    isAuto: true,
+    comparisonByUrl,
+    filename: "compared_extracted_profiles.csv",
+  });
+  showToast(`Downloaded compared_extracted_profiles.csv (${mismatchRowCount} mismatch${mismatchRowCount === 1 ? "" : "es"})`);
+}
+
+/* ============================================================
+   Exports & History (CSV Only)
    ============================================================ */
 function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -1107,39 +1520,50 @@ function triggerBlobDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 15000);
 }
 
-async function handleExportSaved(format = "csv") {
+async function handleExportSaved() {
   clearError();
-  const res = await apiFetch(`/api/cache?format=${encodeURIComponent(format)}`);
+  const res = await apiFetch("/api/cache?format=csv");
   if (res.status === 401) {
     applyAuthGate(null);
     return;
   }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    showError(data.detail || `Failed to export saved ${format.toUpperCase()}.`);
+    showError(data.detail || "Failed to export saved CSV.");
     return;
   }
   const blob = await res.blob();
-  triggerBlobDownload(
-    blob,
-    format === "xlsx" ? "linkedin_cached_profiles.xlsx" : "linkedin_cached_profiles.csv"
-  );
-  showToast(format === "xlsx" ? "Saved Excel exported" : "Saved CSV exported");
+  triggerBlobDownload(blob, "linkedin_cached_profiles.csv");
+  showToast("Saved CSV exported");
 }
 
-async function handleDownloadExport(format = "csv") {
+async function handleDownloadExport(format = "csv", options = {}) {
   clearError();
   if (!state.lastResult || !state.lastResult.profiles.length) {
-    showToast("Extract profiles first before exporting.");
+    if (!options.isAuto) showToast("Extract profiles first before exporting.");
     return;
   }
   const urls = state.lastResult.profiles
     .map((p) => p?.normalized_url)
     .filter(Boolean);
+
+  const comparisonMatches = options.comparisonByUrl || null;
+  const filename = options.filename || "linkedin_profiles.csv";
+
   const payload =
     urls.length > 0
-      ? { format, urls, input_metadata: state.inputMetaByUrl }
-      : { format, profiles: state.lastResult.profiles, input_metadata: state.inputMetaByUrl };
+      ? {
+          format: "csv",
+          urls,
+          input_metadata: state.inputMetaByUrl,
+          ...(comparisonMatches ? { comparison_matches: comparisonMatches, filename } : {}),
+        }
+      : {
+          format: "csv",
+          profiles: state.lastResult.profiles,
+          input_metadata: state.inputMetaByUrl,
+          ...(comparisonMatches ? { comparison_matches: comparisonMatches, filename } : {}),
+        };
 
   const res = await apiFetch("/api/export-csv", {
     method: "POST",
@@ -1152,23 +1576,14 @@ async function handleDownloadExport(format = "csv") {
   }
   if (!res.ok) {
     const errJson = await res.json().catch(() => ({}));
-    showError(errJson.detail || `Failed to generate ${format.toUpperCase()} file.`);
+    showError(errJson.detail || "Failed to generate CSV file.");
     return;
   }
   const blob = await res.blob();
-  triggerBlobDownload(
-    blob,
-    format === "xlsx" ? "linkedin_profiles.xlsx" : "linkedin_profiles.csv"
-  );
-  showToast(format === "xlsx" ? "Excel (.xlsx) downloaded" : "CSV downloaded");
-}
-
-function handleDownloadJson() {
-  if (!state.lastResult || !state.lastResult.profiles.length) return;
-  const rawList = state.lastResult.profiles.map((p) => p.data);
-  const blob = new Blob([JSON.stringify(rawList, null, 2)], { type: "application/json" });
-  triggerBlobDownload(blob, "linkedin_profiles.json");
-  showToast("JSON downloaded");
+  triggerBlobDownload(blob, filename);
+  if (!options.isAuto) {
+    showToast("CSV downloaded");
+  }
 }
 
 async function loadCacheTable() {
@@ -1213,9 +1628,11 @@ async function loadCacheTable() {
     });
     actionTd.appendChild(delBtn);
 
+    const displayName = [flat["First Name"], flat["Last Name"]].filter(Boolean).join(" ") || "—";
+
     tr.append(
       urlTd,
-      createTextCell(flat["Full Name"] || "—", "", true),
+      createTextCell(displayName, "", true),
       createTextCell(flat["Designation"] || "—", "", true),
       createTextCell(flat["Current Company"] || "—", "", true),
       createTextCell(flat["Scrapped At"] || "—", "tabular", true),
@@ -1368,7 +1785,6 @@ function renderAdminKeysList() {
 
     top.append(titleWrap, maskSpan);
 
-    // Usage bar
     const usageBlock = document.createElement("div");
     usageBlock.className = "key-usage-block";
 
@@ -1383,7 +1799,6 @@ function renderAdminKeysList() {
 
     usageBlock.append(buildProgressBar(k.total_used, k.monthly_limit), usageRow);
 
-    // Actions
     const actions = document.createElement("div");
     actions.className = "head-actions";
 
@@ -1678,26 +2093,8 @@ async function handleEditKeySubmit(event) {
 }
 
 /* ============================================================
-   Poster Ambient Light & Event Bindings
+   Admin User Management
    ============================================================ */
-function initPosterLight() {
-  const poster = document.getElementById("auth-poster");
-  if (!poster || reducedMotion || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-    return;
-  }
-  let rafId = null;
-  poster.addEventListener("pointermove", (e) => {
-    if (rafId) cancelAnimationFrame(rafId);
-    rafId = requestAnimationFrame(() => {
-      const rect = poster.getBoundingClientRect();
-      const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-      const yPct = ((e.clientY - rect.top) / rect.height) * 100;
-      poster.style.setProperty("--mx", `${xPct.toFixed(1)}%`);
-      poster.style.setProperty("--my", `${yPct.toFixed(1)}%`);
-    });
-  });
-}
-
 async function loadAdminUsers() {
   if (!isAdminUser()) return;
   try {
@@ -1790,6 +2187,126 @@ async function handleAddUser(event) {
   }
 }
 
+/* ============================================================
+   Refresh Warning + Auto Sign-Out + Anti-Inspect Hardening
+   ============================================================ */
+function openRefreshWarningModal() {
+  if (!el.refreshWarningModal) return;
+  el.refreshWarningModal.removeAttribute("inert");
+  el.refreshWarningModal.classList.add("is-open");
+  el.refreshCancelBtn?.focus();
+}
+
+function closeRefreshWarningModal() {
+  if (!el.refreshWarningModal) return;
+  el.refreshWarningModal.classList.remove("is-open");
+  el.refreshWarningModal.setAttribute("inert", "");
+}
+
+function isSelectionAllowedForCopy(target) {
+  const node =
+    target instanceof Element
+      ? target
+      : window.getSelection()?.anchorNode?.parentElement || null;
+  if (!node) return false;
+  return Boolean(node.closest(".selectable-data, input, textarea"));
+}
+
+function initRefreshAndSecurityGuards() {
+  // Confirm refresh / sign-out on keyboard refresh (F5, Ctrl+R, Cmd+R)
+  document.addEventListener("keydown", (e) => {
+    const key = String(e.key || "").toUpperCase();
+    const isReloadKey =
+      e.key === "F5" || ((e.ctrlKey || e.metaKey) && key === "R");
+    if (isReloadKey && state.user) {
+      e.preventDefault();
+      openRefreshWarningModal();
+      return;
+    }
+
+    // Block DevTools & Save/Source inspection shortcuts
+    const blockedCombo =
+      e.key === "F12" ||
+      ((e.ctrlKey || e.metaKey) && e.shiftKey && ["I", "J", "C", "K"].includes(key)) ||
+      ((e.ctrlKey || e.metaKey) && ["U", "S"].includes(key));
+    if (blockedCombo) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+
+  el.refreshCancelBtn?.addEventListener("click", closeRefreshWarningModal);
+  el.refreshStayXBtn?.addEventListener("click", closeRefreshWarningModal);
+  el.refreshWarningModal?.addEventListener("click", (e) => {
+    if (e.target === el.refreshWarningModal) closeRefreshWarningModal();
+  });
+  el.refreshConfirmBtn?.addEventListener("click", async () => {
+    state.allowUnload = true;
+    await apiFetch("/api/auth?action=logout", { method: "POST" }).catch(() => {});
+    setTabSlot("signed_out");
+    window.location.reload();
+  });
+
+  // Native beforeunload prompt when user clicks the browser Reload button
+  window.addEventListener("beforeunload", (e) => {
+    if (state.user && !state.allowUnload) {
+      e.preventDefault();
+      e.returnValue = "Refreshing will sign you out and your progress will be gone.";
+    }
+  });
+
+  // When page actually unloads/reloads after user confirms, beacon logout
+  window.addEventListener("pagehide", () => {
+    if (state.user) {
+      setTabSlot("signed_out");
+      if (typeof navigator.sendBeacon === "function") {
+        navigator.sendBeacon("/api/auth?action=logout");
+      }
+    }
+  });
+
+  // Block right-click Inspect context menu
+  document.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+  });
+
+  // Allow copying ONLY from scraped cells/modals/form inputs
+  document.addEventListener("copy", (e) => {
+    if (!isSelectionAllowedForCopy(e.target)) {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener("cut", (e) => {
+    if (!isSelectionAllowedForCopy(e.target)) {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener("dragstart", (e) => {
+    e.preventDefault();
+  });
+}
+
+/* ============================================================
+   Poster Ambient Light & Event Bindings
+   ============================================================ */
+function initPosterLight() {
+  const poster = document.getElementById("auth-poster");
+  if (!poster || reducedMotion || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+    return;
+  }
+  let rafId = null;
+  poster.addEventListener("pointermove", (e) => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      const rect = poster.getBoundingClientRect();
+      const xPct = ((e.clientX - rect.left) / rect.width) * 100;
+      const yPct = ((e.clientY - rect.top) / rect.height) * 100;
+      poster.style.setProperty("--mx", `${xPct.toFixed(1)}%`);
+      poster.style.setProperty("--my", `${yPct.toFixed(1)}%`);
+    });
+  });
+}
+
 // Auth & Navigation
 el.authForm.addEventListener("submit", handleAuthSubmit);
 el.logoutBtn.addEventListener("click", handleLogout);
@@ -1844,14 +2361,17 @@ el.uploadDropzone.addEventListener("drop", (e) => {
   handleSheetFile(file);
 });
 
-// Analyze, Export & History
+// Analyze, Queue, Export, Compare & History
 el.analyzeForm.addEventListener("submit", handleAnalyze);
+el.clearQueueBtn?.addEventListener("click", () => {
+  state.jobQueue = [];
+  renderQueuePanel();
+  showToast("Queued items cleared");
+});
 el.downloadCsvBtn.addEventListener("click", () => handleDownloadExport("csv"));
-el.downloadXlsxBtn.addEventListener("click", () => handleDownloadExport("xlsx"));
-el.downloadJsonBtn.addEventListener("click", handleDownloadJson);
+el.compareBtn?.addEventListener("click", handleCompare);
 el.loadCacheBtn.addEventListener("click", loadCacheTable);
-el.exportAllXlsxBtn.addEventListener("click", () => handleExportSaved("xlsx"));
-el.exportAllCacheBtn.addEventListener("click", () => handleExportSaved("csv"));
+el.exportAllCacheBtn.addEventListener("click", handleExportSaved);
 el.closeCacheBtn.addEventListener("click", () => el.cacheSection.classList.add("hidden"));
 
 // Admin Key Management
@@ -1890,11 +2410,13 @@ document.addEventListener("keydown", (e) => {
     if (el.detailModal.classList.contains("is-open")) closeDetailModal();
     if (el.switchKeyModal.classList.contains("is-open")) closeSwitchKeyModal();
     if (el.editKeyModal.classList.contains("is-open")) closeEditKeyModal();
+    if (el.refreshWarningModal?.classList.contains("is-open")) closeRefreshWarningModal();
   }
 });
 
 // Boot
 initPosterLight();
 initHoldToClear();
+initRefreshAndSecurityGuards();
 renderManualPreview();
 fetchHealth();

@@ -1,7 +1,6 @@
 /**
- * Exact 21-column structured spreadsheet formatter for ScrapeItUp CSV & Excel exports.
- * Columns A..U match the required report layout identically every time.
- * Supports Apify & Bright Data LinkedIn People Profiles payloads.
+ * Structured 19-column (+ optional Comparison Match) CSV formatter for ScrapeItUp.
+ * Supports Apify LinkedIn People Profiles payloads.
  */
 
 export const REPORT_HEADERS = [
@@ -11,9 +10,6 @@ export const REPORT_HEADERS = [
   "Last Name",
   "Company",
   "Linkedin URL",
-  "Status",
-  "Data Collection status",
-  "Full Name",
   "Designation",
   "Current Company",
   "Employees",
@@ -21,6 +17,7 @@ export const REPORT_HEADERS = [
   "Employment Type",
   "Industry",
   "Location",
+  "Number of Connections",
   "Scrap Status",
   "Scrapped At",
   "Headline",
@@ -498,54 +495,66 @@ function pickCurrentPosition(item) {
 
 function formatPresentExperience(item, companyObj, fallbackLocation = "") {
   const all = flattenExperienceEntries(item);
-  let active = all.filter(isPresentRole);
-  if (active.length === 0 && all.length > 0) {
-    active = [all[0]];
-  }
-  if (active.length === 0) return "";
+  if (all.length === 0) return "";
 
-  const parts = [];
-  for (const pos of active) {
-    const title = asCleanText(
-      firstPresent(pos, "title", "job_title", "jobTitle", "position", "role") ||
-        firstPresent(companyObj, "title", "position")
-    );
-    const company = asCleanText(
-      firstPresent(pos, "companyName", "company_name", "company", "organization") ||
-        firstPresent(companyObj, "name", "companyName", "company_name") ||
-        firstPresent(item, "current_company_name", "companyName")
-    );
-    const empType = asCleanText(firstPresent(pos, "employment_type", "employmentType", "type"));
-    const dateSpan = formatExperience(pos, item);
-    const duration = asCleanText(firstPresent(pos, "duration", "duration_short"));
-    const loc = formatExperienceLocation(item, pos, companyObj, fallbackLocation);
-    const desc = asCleanText(firstPresent(pos, "description", "summary"))
-      .replace(/\s+/g, " ")
-      .trim();
+  // Only show details of the single top-most (first) company/experience entry
+  const topPos = all[0];
+  const title = asCleanText(
+    firstPresent(topPos, "title", "job_title", "jobTitle", "position", "role") ||
+      firstPresent(companyObj, "title", "position")
+  );
+  const company = asCleanText(
+    firstPresent(topPos, "companyName", "company_name", "company", "organization") ||
+      firstPresent(companyObj, "name", "companyName", "company_name") ||
+      firstPresent(item, "current_company_name", "companyName")
+  );
+  const empType = asCleanText(firstPresent(topPos, "employment_type", "employmentType", "type"));
+  const dateSpan = formatExperience(topPos, item);
+  const duration = asCleanText(firstPresent(topPos, "duration", "duration_short"));
+  const loc = formatExperienceLocation(item, topPos, companyObj, fallbackLocation);
+  const desc = asCleanText(firstPresent(topPos, "description", "summary"))
+    .replace(/\s+/g, " ")
+    .trim();
 
-    let header = title && company ? `${title} at ${company}` : title || company;
-    if (header && empType) header = `${header} (${empType})`;
+  let header = title && company ? `${title} at ${company}` : title || company;
+  if (header && empType) header = `${header} (${empType})`;
 
-    const dateText =
-      dateSpan && dateSpan !== "---"
-        ? duration && !dateSpan.includes(duration)
-          ? `${dateSpan} (${duration})`
-          : dateSpan
-        : duration;
+  const dateText =
+    dateSpan && dateSpan !== "---"
+      ? duration && !dateSpan.includes(duration)
+        ? `${dateSpan} (${duration})`
+        : dateSpan
+      : duration;
 
-    const segments = [header, dateText, loc, desc].filter(Boolean);
-    if (segments.length > 0) {
-      parts.push(segments.join(" | "));
-    }
-  }
-  return parts.join(" || ");
+  const segments = [header, dateText, loc, desc].filter(Boolean);
+  return segments.join(" | ");
 }
 
-export function flattenProfile(
-  item,
-  fallbackUrl = "",
-  { sNo = 1, fetchedAt = "", meta = {} } = {}
-) {
+function formatConnectionsCount(item) {
+  const raw =
+    firstPresent(
+      item,
+      "connectionsCount",
+      "connections_count",
+      "connectionCount",
+      "connections",
+      "numConnections"
+    ) ??
+    firstPresent(item?.networkInfo, "connectionsCount", "connections") ??
+    firstPresent(item?.network, "connectionsCount", "connections");
+
+  if (raw === undefined || raw === null || raw === "") return "";
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw >= 0 ? String(Math.trunc(raw)) : "";
+  }
+  const str = asCleanText(raw)
+    .replace(/\bconnections?\b/gi, "")
+    .replace(/,/g, "")
+    .trim();
+  return str;
+}
+
+export function extractRawScrapedProfileFields(item, fallbackUrl = "") {
   const src = item && typeof item === "object" ? item : {};
   const hasData = Object.keys(src).length > 0 && src.success !== false && !src.error_code;
 
@@ -559,28 +568,17 @@ export function flattenProfile(
   const enrichedCompany =
     src._company && typeof src._company === "object" ? src._company : {};
 
-  const uploadedEmail = asCleanText(meta.email);
-  const uploadedFirst = asCleanText(meta.firstName);
-  const uploadedLast = asCleanText(meta.lastName);
-  const uploadedCompany = asCleanText(meta.company);
+  let firstName = asCleanText(firstPresent(src, "first_name", "firstName"));
+  let lastName = asCleanText(firstPresent(src, "last_name", "lastName"));
+  const fullName = asCleanText(firstPresent(src, "full_name", "fullName", "name"));
 
-  let firstName = asCleanText(firstPresent(src, "first_name", "firstName")) || uploadedFirst;
-  let lastName = asCleanText(firstPresent(src, "last_name", "lastName")) || uploadedLast;
-  let fullName = asCleanText(firstPresent(src, "full_name", "fullName", "name"));
-
-  if (!fullName && (firstName || lastName)) {
-    fullName = `${firstName} ${lastName}`.trim();
-  }
   if (fullName && (!firstName || !lastName)) {
     const tokens = fullName.split(/\s+/);
     if (!firstName && tokens.length >= 1) firstName = tokens[0];
     if (!lastName && tokens.length >= 2) lastName = tokens.slice(1).join(" ");
   }
 
-  const email =
-    uploadedEmail ||
-    asCleanText(firstPresent(src, "email", "emails", "contactEmail", "workEmail"));
-
+  const email = asCleanText(firstPresent(src, "email", "emails", "contactEmail", "workEmail"));
   const currentCompany = asCleanText(
     firstPresent(enrichedCompany, "name") ||
       firstPresent(src, "current_company_name", "companyName", "currentCompanyName", "company_name") ||
@@ -588,8 +586,6 @@ export function flattenProfile(
       firstPresent(currentPos, "company_name", "companyName", "company", "organization") ||
       (typeof src.company === "string" ? src.company : "")
   );
-
-  const companyDisplay = uploadedCompany || currentCompany;
 
   const linkedinUrl =
     asCleanText(
@@ -633,8 +629,7 @@ export function flattenProfile(
     firstPresent(src, "headline", "subtitle", "position", "occupation") ||
       (designation && currentCompany ? `${designation} at ${currentCompany}` : designation)
   );
-  const scrappedAt = formatScrappedAt(fetchedAt || src.fetched_at || src.scrappedAt);
-  const scrapStatus = computeScrapStatus(uploadedCompany, currentCompany, hasData);
+  const connections = hasData ? formatConnectionsCount(src) : "";
   const experienceLocation = hasData
     ? formatExperienceLocation(src, currentPos, companyObj, location)
     : "";
@@ -642,28 +637,68 @@ export function flattenProfile(
     ? formatPresentExperience(src, companyObj, location)
     : "";
 
+  return {
+    hasData,
+    email,
+    firstName,
+    lastName,
+    fullName: fullName || `${firstName} ${lastName}`.trim(),
+    currentCompany,
+    linkedinUrl,
+    designation,
+    employees,
+    experience,
+    employmentType,
+    industry,
+    location,
+    connections,
+    headline,
+    experienceLocation,
+    presentExperience,
+  };
+}
+
+export function flattenProfile(
+  item,
+  fallbackUrl = "",
+  { sNo = 1, fetchedAt = "", meta = {} } = {}
+) {
+  const src = item && typeof item === "object" ? item : {};
+  const extracted = extractRawScrapedProfileFields(src, fallbackUrl);
+
+  const uploadedEmail = asCleanText(meta.email);
+  const uploadedFirst = asCleanText(meta.firstName);
+  const uploadedLast = asCleanText(meta.lastName);
+  const uploadedCompany = asCleanText(meta.company);
+
+  const firstName = extracted.firstName || uploadedFirst;
+  const lastName = extracted.lastName || uploadedLast;
+  const email = uploadedEmail || extracted.email;
+  const currentCompany = extracted.currentCompany;
+  const companyDisplay = uploadedCompany || currentCompany;
+  const scrappedAt = formatScrappedAt(fetchedAt || src.fetched_at || src.scrappedAt);
+  const scrapStatus = computeScrapStatus(uploadedCompany, currentCompany, extracted.hasData);
+
   const row = {
     "S.no": String(sNo),
     Email: email,
     "First Name": firstName,
     "Last Name": lastName,
     Company: companyDisplay,
-    "Linkedin URL": linkedinUrl,
-    Status: hasData ? "Scrapped" : "Failed",
-    "Data Collection status": hasData ? "Done" : "Failed",
-    "Full Name": fullName,
-    Designation: designation,
+    "Linkedin URL": extracted.linkedinUrl,
+    Designation: extracted.designation,
     "Current Company": currentCompany,
-    Employees: employees,
-    Experience: experience,
-    "Employment Type": employmentType,
-    Industry: industry,
-    Location: location,
+    Employees: extracted.employees,
+    Experience: extracted.experience,
+    "Employment Type": extracted.employmentType,
+    Industry: extracted.industry,
+    Location: extracted.location,
+    "Number of Connections": extracted.connections,
     "Scrap Status": scrapStatus,
     "Scrapped At": scrappedAt,
-    Headline: headline,
-    "Experience Location": experienceLocation,
-    "Present Experience": presentExperience,
+    Headline: extracted.headline,
+    "Experience Location": extracted.experienceLocation,
+    "Present Experience": extracted.presentExperience,
   };
 
   const sanitized = {};
@@ -691,11 +726,27 @@ export function buildReportRows(records, metadataByUrl = {}) {
   });
 }
 
-export function profilesToCsvString(records, metadataByUrl = {}) {
+export function profilesToCsvString(records, metadataByUrl = {}, comparisonByUrl = null) {
   const rows = buildReportRows(records, metadataByUrl);
-  const lines = [REPORT_HEADERS.map(escapeCsvField).join(",")];
-  for (const row of rows) {
-    lines.push(REPORT_HEADERS.map((h) => escapeCsvField(row[h] ?? "")).join(","));
-  }
+  const hasComparison =
+    comparisonByUrl &&
+    typeof comparisonByUrl === "object" &&
+    Object.keys(comparisonByUrl).length > 0;
+  const headers = hasComparison ? [...REPORT_HEADERS, "Comparison Match"] : REPORT_HEADERS;
+  const lines = [headers.map(escapeCsvField).join(",")];
+
+  records.forEach((rec, idx) => {
+    const row = rows[idx];
+    const normUrl = String(rec?.normalized_url || row["Linkedin URL"] || "");
+    const cells = REPORT_HEADERS.map((h) => escapeCsvField(row[h] ?? ""));
+    if (hasComparison) {
+      const compVal =
+        comparisonByUrl[normUrl] ??
+        comparisonByUrl[normUrl.toLowerCase()] ??
+        "True";
+      cells.push(escapeCsvField(sanitizeCsvCell(compVal)));
+    }
+    lines.push(cells.join(","));
+  });
   return lines.join("\r\n");
 }

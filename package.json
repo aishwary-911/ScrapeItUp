@@ -4,10 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "node scripts/build-dist.mjs",
     "test": "node --test tests/app.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.0",
     "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "javascript-obfuscator": "^5.9.1"
   }
 }

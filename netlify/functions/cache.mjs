@@ -8,11 +8,9 @@ import {
   errorResponse,
   handlePreflight,
   jsonResponse,
-  xlsxResponse,
 } from "./lib/http.mjs";
 import { enforceRateLimit } from "./lib/rateLimit.mjs";
 import { normalizeLinkedinUrl } from "./lib/url.mjs";
-import { profilesToXlsxBuffer } from "./lib/xlsx.mjs";
 
 export async function handler(event) {
   const settings = getSettings();
@@ -57,15 +55,7 @@ export async function handler(event) {
       }
 
       if (params.format === "xlsx") {
-        if (items.length === 0) {
-          return jsonResponse(404, { detail: "No cached profiles to export." }, event, settings);
-        }
-        return xlsxResponse(
-          profilesToXlsxBuffer(items),
-          "linkedin_cached_profiles.xlsx",
-          event,
-          settings
-        );
+        return jsonResponse(400, { detail: "Only CSV export is supported." }, event, settings);
       }
 
       const flattened = buildReportRows(items);
