@@ -1,5 +1,5 @@
 import { requireAuth } from "./lib/auth.mjs";
-import { pollAnalysisStatus } from "./lib/brightdata.mjs";
+import { pollAnalysisStatus } from "./lib/scraper.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { flattenProfile } from "./lib/csv.mjs";
@@ -53,8 +53,6 @@ export async function handler(event) {
       userRole: user.role,
       settings,
       store,
-      mode: body.mode === "company" ? "company" : "person",
-      enrichCompany: Boolean(body.enrich_company),
     });
 
     result.flattened_scraped_profiles = result.scraped_profiles.map((p, i) =>

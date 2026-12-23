@@ -60,8 +60,20 @@ export async function handler(event) {
 
     let matrix;
     if (filename.endsWith(".xlsx")) {
+      if (
+        buffer.length < 4 ||
+        buffer[0] !== 0x50 ||
+        buffer[1] !== 0x4b ||
+        buffer[2] !== 0x03 ||
+        buffer[3] !== 0x04
+      ) {
+        throw new HttpError(400, "Uploaded .xlsx file is not a valid spreadsheet archive.");
+      }
       matrix = readXlsxBuffer(buffer);
     } else if (filename.endsWith(".csv") || filename.endsWith(".txt")) {
+      if (buffer.includes(0x00)) {
+        throw new HttpError(400, "Uploaded .csv file contains invalid binary data.");
+      }
       matrix = readCsvText(buffer.toString("utf8"));
     } else {
       throw new HttpError(400, "Only .xlsx and .csv files are supported.");

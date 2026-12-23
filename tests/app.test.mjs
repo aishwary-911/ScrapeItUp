@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import { handler as adminKeysHandler } from "../netlify/functions/admin-keys.mjs";
+import { handler as adminUsersHandler } from "../netlify/functions/admin-users.mjs";
 import { handler as analyzeStartHandler } from "../netlify/functions/analyze-start.mjs";
 import { handler as analyzeStatusHandler } from "../netlify/functions/analyze-status.mjs";
 import { handler as authHandler } from "../netlify/functions/auth.mjs";
@@ -18,8 +19,8 @@ import {
 import {
   pollAnalysisStatus,
   startAnalysis,
-  verifyBrightDataKey,
-} from "../netlify/functions/lib/brightdata.mjs";
+  verifyScraperKey,
+} from "../netlify/functions/lib/scraper.mjs";
 import { MemoryStore } from "../netlify/functions/lib/cache.mjs";
 import { getSettings } from "../netlify/functions/lib/config.mjs";
 import {
@@ -225,8 +226,10 @@ test("scrypt hashing, HS256 JWT verification, and Lambda fail-closed check", asy
 });
 
 test("unauthenticated 401, public register 403, CSRF 403, and prototype pollution 400", async () => {
+  // Unauthenticated endpoints including adminUsersHandler return 401
   for (const fn of [
     adminKeysHandler,
+    adminUsersHandler,
     parseUploadHandler,
     analyzeStartHandler,
     analyzeStatusHandler,
@@ -235,7 +238,7 @@ test("unauthenticated 401, public register 403, CSRF 403, and prototype pollutio
     cacheHandler,
   ]) {
     const res = await fn({
-      httpMethod: fn === cacheHandler || fn === adminKeysHandler ? "GET" : "POST",
+      httpMethod: fn === cacheHandler || fn === adminKeysHandler || fn === adminUsersHandler ? "GET" : "POST",
       headers: {},
       body: "{}",
       queryStringParameters: {},
@@ -418,14 +421,49 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   const uploadJson = JSON.parse(uploadRes.body);
   assert.equal(uploadJson.rows[0].email, "satya@microsoft.com");
 
-  // Direct Bright Data mocked test (using isolated MemoryStore)
+  // Case-insensitive login & whitespace-trimmed stored hash verification
+  const mixedCaseLogin = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.1" },
+    queryStringParameters: { action: "login" },
+    body: JSON.stringify({ email: "MeMbEr@Example.COM", password: "SecurePass9988!" }),
+  });
+  assert.equal(mixedCaseLogin.statusCode, 200);
+
+  // Admin can provision/reset a user via /api/admin-users (normal user blocked with 403)
+  const memberUsersForbidden = await adminUsersHandler({
+    httpMethod: "GET",
+    headers: { cookie: memberCookie, "x-nf-client-connection-ip": "10.0.0.1" },
+  });
+  assert.equal(memberUsersForbidden.statusCode, 403);
+
+  const createViaAdmin = await adminUsersHandler({
+    httpMethod: "POST",
+    headers: { cookie: adminCookie, "x-nf-client-connection-ip": "10.0.0.2" },
+    body: JSON.stringify({
+      email: "teammate@example.com",
+      password: "TeamUserPass2026!",
+      role: "user",
+    }),
+  });
+  assert.equal(createViaAdmin.statusCode, 201);
+
+  const teammateLogin = await authHandler({
+    httpMethod: "POST",
+    headers: { "x-nf-client-connection-ip": "10.0.0.99" },
+    queryStringParameters: { action: "login" },
+    body: JSON.stringify({ email: "teammate@example.com", password: "TeamUserPass2026!" }),
+  });
+  assert.equal(teammateLogin.statusCode, 200);
+
+  // Mocked Apify REST flow (with isolated MemoryStore)
   const settings = getSettings();
   const store = new MemoryStore();
   const k1 = await store.createApiKey({
     id: "k1",
     name: "Key One",
-    keyCiphertext: encryptSecret("bd_key_one_abcdef123456", settings),
-    maskedKey: maskApiKey("bd_key_one_abcdef123456"),
+    keyCiphertext: encryptSecret("apify_key_one_abcdef123456", settings),
+    maskedKey: maskApiKey("apify_key_one_abcdef123456"),
     usageStartDate: "2026-12-01",
     monthlyLimit: 5000,
     setActive: true,
@@ -434,46 +472,52 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   await store.createApiKey({
     id: "k2",
     name: "Key Two",
-    keyCiphertext: encryptSecret("bd_key_two_abcdef123456", settings),
-    maskedKey: maskApiKey("bd_key_two_abcdef123456"),
+    keyCiphertext: encryptSecret("apify_key_two_abcdef123456", settings),
+    maskedKey: maskApiKey("apify_key_two_abcdef123456"),
     usageStartDate: "2026-12-22",
     monthlyLimit: 5000,
     setActive: false,
   });
 
-  let progressCalls = 0;
+  let pollCalls = 0;
   let lastAuthHeader = "";
   const mockFetch = async (url, opts = {}) => {
     lastAuthHeader = opts.headers?.Authorization || "";
-    if (url.includes("/snapshots?")) {
-      return { ok: true, status: 200, json: async () => [] };
+    if (url.includes("/users/me")) {
+      return { ok: true, status: 200, json: async () => ({ data: { username: "demo_user" } }) };
     }
-    if (url.includes("/trigger?")) {
+    if (url.includes("/runs?")) {
       return {
         ok: true,
-        status: 200,
-        json: async () => ({ snapshot_id: "s_test_123" }),
+        status: 201,
+        json: async () => ({ data: { id: "run_apify_123", status: "RUNNING", defaultDatasetId: "ds_apify_123" } }),
       };
     }
-    if (url.includes("/progress/")) {
-      progressCalls += 1;
+    if (url.includes("/actor-runs/")) {
+      pollCalls += 1;
       return {
         ok: true,
         status: 200,
-        json: async () => ({ status: progressCalls === 1 ? "running" : "ready" }),
+        json: async () => ({
+          data: {
+            id: "run_apify_123",
+            status: pollCalls === 1 ? "RUNNING" : "SUCCEEDED",
+            defaultDatasetId: "ds_apify_123",
+          },
+        }),
       };
     }
-    if (url.includes("/snapshot/")) {
+    if (url.includes("/datasets/")) {
       return {
         ok: true,
         status: 200,
-        text: async () => JSON.stringify([BRIGHTDATA_SAMPLE]),
+        json: async () => [BRIGHTDATA_SAMPLE],
       };
     }
     return { ok: false, status: 404, text: async () => "not found" };
   };
 
-  assert.equal((await verifyBrightDataKey("bd_valid_1234567890", "gd_l1viktl72bvl7bjuj0", mockFetch)).valid, true);
+  assert.equal((await verifyScraperKey("apify_valid_1234567890", mockFetch)).valid, true);
 
   // Batch of 2 exceeds remaining 1 on Key One -> blocked cleanly (no provider leak for user!)
   await assert.rejects(
@@ -498,7 +542,7 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
     }
   );
 
-  // Batch of 1 fits (4999 + 1 = 5000) and triggers snapshot
+  // Batch of 1 fits (4999 + 1 = 5000) and starts run
   const started = await startAnalysis({
     rawUrls: ["https://www.linkedin.com/in/satyanadella"],
     userId: memberId,
@@ -508,8 +552,8 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
     bypassCache: true,
     fetchImpl: mockFetch,
   });
-  assert.equal(started.run_id, "s_test_123");
-  assert.equal(lastAuthHeader, "Bearer bd_key_one_abcdef123456");
+  assert.equal(started.run_id, "run_apify_123");
+  assert.equal(lastAuthHeader, "Bearer apify_key_one_abcdef123456");
 
   // Admin switches active key to Key Two MID-RUN
   await store.setActiveApiKey("k2");
@@ -518,7 +562,7 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   await assert.rejects(
     () =>
       pollAnalysisStatus({
-        runId: "s_test_123",
+        runId: "run_apify_123",
         userId: "other-user-id",
         userRole: "user",
         settings,
@@ -530,7 +574,7 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
 
   // First poll -> RUNNING
   const p1 = await pollAnalysisStatus({
-    runId: "s_test_123",
+    runId: "run_apify_123",
     userId: memberId,
     userRole: "user",
     settings,
@@ -539,11 +583,11 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   });
   assert.equal(p1.status, "RUNNING");
   // Still used Key One (the triggering key), NOT Key Two!
-  assert.equal(lastAuthHeader, "Bearer bd_key_one_abcdef123456");
+  assert.equal(lastAuthHeader, "Bearer apify_key_one_abcdef123456");
 
   // Second poll -> SUCCEEDED; increments Key One to 5000 (not Key Two!)
   const p2 = await pollAnalysisStatus({
-    runId: "s_test_123",
+    runId: "run_apify_123",
     userId: memberId,
     userRole: "user",
     settings,
@@ -557,7 +601,7 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
 
   // Double-poll does NOT double-count usage
   await pollAnalysisStatus({
-    runId: "s_test_123",
+    runId: "run_apify_123",
     userId: memberId,
     userRole: "user",
     settings,

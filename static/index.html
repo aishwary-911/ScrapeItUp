@@ -41,6 +41,7 @@
         </nav>
         <span id="cache-count-pill" class="pill pill-accent">Saved: 0</span>
         <span id="header-user-email" class="muted"></span>
+        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-sm" aria-pressed="false">Dark theme</button>
         <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign out</button>
       </div>
     </div>
@@ -211,10 +212,10 @@
 
             <div class="options-grid">
               <label class="option-card">
-                <input type="checkbox" id="enrich-company" />
+                <input type="checkbox" id="scrape-company" checked />
                 <span>
-                  <strong>Enrich company (Employees &amp; Industry)</strong>
-                  <small>Fetches company size &amp; industry (cached 30 days per company)</small>
+                  <strong>Include company details</strong>
+                  <small>Fetches company employee range &amp; industry</small>
                 </span>
               </label>
 
@@ -398,6 +399,55 @@
             <p>No API keys stored yet. Add your first key above to enable extractions.</p>
           </div>
           <div id="admin-keys-list" class="keys-grid"></div>
+        </section>
+
+        <!-- Admin User Provisioning & Password Reset -->
+        <section class="card" aria-labelledby="admin-users-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="admin-users-heading">User Accounts</h2>
+              <p class="muted">Create new accounts or reset passwords safely (hashed automatically with <code>scrypt</code>).</p>
+            </div>
+            <button type="button" id="refresh-users-btn" class="btn btn-ghost btn-sm">Refresh</button>
+          </div>
+
+          <form id="add-user-form" class="form-stack" novalidate>
+            <div class="key-form-grid">
+              <div class="field-group">
+                <label for="new-user-email">User email</label>
+                <input type="email" id="new-user-email" placeholder="member@company.com" required />
+              </div>
+              <div class="field-group">
+                <label for="new-user-password">Password (10+ chars)</label>
+                <input type="password" id="new-user-password" placeholder="At least 10 characters" autocomplete="new-password" required />
+              </div>
+              <div class="field-group">
+                <label for="new-user-role">Role</label>
+                <select id="new-user-role">
+                  <option value="user">User (Standard)</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+            </div>
+            <div class="actions-bar">
+              <button type="submit" id="add-user-submit-btn" class="btn btn-secondary btn-sm">Create / Reset User</button>
+            </div>
+          </form>
+          <div id="add-user-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div class="table-wrap mt-12">
+            <table>
+              <thead>
+                <tr>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Created</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-tbody"></tbody>
+            </table>
+          </div>
         </section>
       </div>
     </section>

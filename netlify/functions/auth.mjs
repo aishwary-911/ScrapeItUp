@@ -10,7 +10,7 @@ import {
   signSessionToken,
   verifyPassword,
 } from "./lib/auth.mjs";
-import { buildQuotaContext } from "./lib/brightdata.mjs";
+import { buildQuotaContext } from "./lib/scraper.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import {
@@ -66,6 +66,14 @@ export async function handler(event) {
     const body = parseJsonBody(event);
 
     if (action === "register") {
+      await enforceRateLimit({
+        store,
+        event,
+        bucket: "auth-register",
+        limit: 10,
+        windowSec: settings.rateLimitWindowSec,
+      });
+
       // Invite-only: public self-signup is disabled; only an admin with X-Admin-Secret may provision users.
       try {
         requireAdmin(event, settings, null);

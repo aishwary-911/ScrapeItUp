@@ -71,7 +71,7 @@ export async function hashPassword(rawPassword, email = "") {
 
 export async function verifyPassword(rawPassword, storedHash) {
   if (!rawPassword || typeof storedHash !== "string") return false;
-  const parts = storedHash.split("$");
+  const parts = storedHash.trim().split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt") return false;
 
   const N = Number.parseInt(parts[1], 10);

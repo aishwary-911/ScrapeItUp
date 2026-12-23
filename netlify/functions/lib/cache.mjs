@@ -156,25 +156,65 @@ export class MemoryStore {
 
   async findUserByEmail(email) {
     this._loadFromDisk();
-    return this.usersByEmail.get(email) || null;
+    const target = String(email || "").trim().toLowerCase();
+    const direct = this.usersByEmail.get(target);
+    if (direct) return direct;
+    for (const u of this.usersByEmail.values()) {
+      if (String(u.email || "").trim().toLowerCase() === target) return u;
+    }
+    return null;
   }
 
   async createUser({ id, email, passwordHash, role = "user" }) {
     this._loadFromDisk();
-    if (this.usersByEmail.has(email)) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (await this.findUserByEmail(cleanEmail)) {
       throw new HttpError(409, "An account with this email already exists.");
     }
     const user = {
       id,
-      email,
+      email: cleanEmail,
       password_hash: passwordHash,
       role,
       created_at: new Date().toISOString(),
     };
-    this.usersByEmail.set(email, user);
+    this.usersByEmail.set(cleanEmail, user);
     this.usersById.set(id, user);
     this._saveToDisk();
     return user;
+  }
+
+  async listUsersAdmin() {
+    this._loadFromDisk();
+    return [...this.usersByEmail.values()]
+      .map((u) => ({ id: u.id, email: u.email, role: u.role, created_at: u.created_at }))
+      .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  }
+
+  async upsertUserAdmin({ id, email, passwordHash, role = "user" }) {
+    this._loadFromDisk();
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const existing = await this.findUserByEmail(cleanEmail);
+    const user = existing
+      ? { ...existing, email: cleanEmail, password_hash: passwordHash, role }
+      : { id, email: cleanEmail, password_hash: passwordHash, role, created_at: new Date().toISOString() };
+    if (existing && existing.email !== cleanEmail) {
+      this.usersByEmail.delete(existing.email);
+    }
+    this.usersByEmail.set(cleanEmail, user);
+    this.usersById.set(user.id, user);
+    this._saveToDisk();
+    return { id: user.id, email: user.email, role: user.role, created_at: user.created_at };
+  }
+
+  async deleteUserAdmin(id) {
+    this._loadFromDisk();
+    const u = this.usersById.get(id);
+    if (!u) return false;
+    this.usersById.delete(id);
+    this.usersByEmail.delete(u.email);
+    this._saveToDisk();
+    return true;
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {
@@ -472,19 +512,33 @@ class SupabaseRestStore {
   }
 
   async findUserByEmail(email) {
+    const target = String(email || "").trim().toLowerCase();
     const { data, error } = await this.client
       .from("users")
       .select("id, email, password_hash, role, created_at")
-      .eq("email", email)
+      .eq("email", target)
       .maybeSingle();
     if (error) throw supabaseErr("user lookup", error);
-    return data || null;
+    if (data) return data;
+
+    // Fallback for accounts inserted in Supabase with mixed casing or surrounding whitespace
+    const escaped = target.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+    const { data: ilikeRows, error: ilikeErr } = await this.client
+      .from("users")
+      .select("id, email, password_hash, role, created_at")
+      .ilike("email", escaped)
+      .limit(5);
+    if (ilikeErr) throw supabaseErr("user lookup", ilikeErr);
+    return (
+      (ilikeRows || []).find((r) => String(r.email || "").trim().toLowerCase() === target) || null
+    );
   }
 
   async createUser({ id, email, passwordHash, role = "user" }) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
     const { data, error } = await this.client
       .from("users")
-      .insert({ id, email, password_hash: passwordHash, role })
+      .insert({ id, email: cleanEmail, password_hash: passwordHash, role })
       .select("id, email, role, created_at")
       .single();
     if (error) {
@@ -494,6 +548,41 @@ class SupabaseRestStore {
       throw supabaseErr("user insert", error);
     }
     return data;
+  }
+
+  async listUsersAdmin() {
+    const { data, error } = await this.client
+      .from("users")
+      .select("id, email, role, created_at")
+      .order("created_at", { ascending: true });
+    if (error) throw supabaseErr("users list", error);
+    return data || [];
+  }
+
+  async upsertUserAdmin({ id, email, passwordHash, role = "user" }) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const existing = await this.findUserByEmail(cleanEmail);
+    if (existing) {
+      const { data, error } = await this.client
+        .from("users")
+        .update({ email: cleanEmail, password_hash: passwordHash, role })
+        .eq("id", existing.id)
+        .select("id, email, role, created_at")
+        .single();
+      if (error) throw supabaseErr("user update", error);
+      return data;
+    }
+    return this.createUser({ id, email: cleanEmail, passwordHash, role });
+  }
+
+  async deleteUserAdmin(id) {
+    const { data, error } = await this.client
+      .from("users")
+      .delete()
+      .eq("id", id)
+      .select("id");
+    if (error) throw supabaseErr("user delete", error);
+    return Array.isArray(data) && data.length > 0;
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {
@@ -967,19 +1056,21 @@ class PostgresStore {
 
   async findUserByEmail(email) {
     await this.ensureTables();
+    const target = String(email || "").trim().toLowerCase();
     const res = await this.pool.query(
-      "SELECT id, email, password_hash, role, created_at FROM users WHERE email = $1",
-      [email]
+      "SELECT id, email, password_hash, role, created_at FROM users WHERE LOWER(TRIM(email)) = $1 LIMIT 1",
+      [target]
     );
     return res.rows[0] || null;
   }
 
   async createUser({ id, email, passwordHash, role = "user" }) {
     await this.ensureTables();
+    const cleanEmail = String(email || "").trim().toLowerCase();
     try {
       const res = await this.pool.query(
         "INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, role, created_at",
-        [id, email, passwordHash, role]
+        [id, cleanEmail, passwordHash, role]
       );
       return res.rows[0];
     } catch (err) {
@@ -988,6 +1079,34 @@ class PostgresStore {
       }
       throw err;
     }
+  }
+
+  async listUsersAdmin() {
+    await this.ensureTables();
+    const res = await this.pool.query(
+      "SELECT id, email, role, created_at FROM users ORDER BY created_at ASC"
+    );
+    return res.rows;
+  }
+
+  async upsertUserAdmin({ id, email, passwordHash, role = "user" }) {
+    await this.ensureTables();
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const existing = await this.findUserByEmail(cleanEmail);
+    if (existing) {
+      const res = await this.pool.query(
+        "UPDATE users SET email = $1, password_hash = $2, role = $3 WHERE id = $4 RETURNING id, email, role, created_at",
+        [cleanEmail, passwordHash, role, existing.id]
+      );
+      return res.rows[0];
+    }
+    return this.createUser({ id, email: cleanEmail, passwordHash, role });
+  }
+
+  async deleteUserAdmin(id) {
+    await this.ensureTables();
+    const res = await this.pool.query("DELETE FROM users WHERE id = $1", [id]);
+    return (res.rowCount || 0) > 0;
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {

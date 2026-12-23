@@ -1,5 +1,5 @@
 import { requireAuth } from "./lib/auth.mjs";
-import { startAnalysis } from "./lib/brightdata.mjs";
+import { startAnalysis } from "./lib/scraper.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { flattenProfile } from "./lib/csv.mjs";
@@ -53,7 +53,7 @@ export async function handler(event) {
       settings,
       store,
       bypassCache: Boolean(body.bypass_cache),
-      enrichCompany: Boolean(body.enrich_company),
+      scrapeCompany: body.scrape_company !== false,
     });
 
     result.flattened_cached_profiles = result.cached_profiles.map((p, i) =>

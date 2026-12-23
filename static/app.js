@@ -1,6 +1,7 @@
 const POLL_INTERVAL_MS = 2500;
 const MAX_POLL_WAIT_MS = 180000;
 const HOLD_CLEAR_MS = 1200;
+const THEME_STORAGE_KEY = "scrapeitup_theme";
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -15,6 +16,7 @@ const state = {
   uploadedFileName: "",
   inputMetaByUrl: {},
   adminKeys: [],
+  adminUsers: [],
   activeModalRaw: null,
   toastTimer: null,
   isAnalyzing: false,
@@ -26,6 +28,7 @@ const el = {
   navWorkbenchBtn: document.getElementById("nav-workbench-btn"),
   navAdminKeysBtn: document.getElementById("nav-admin-keys-btn"),
   headerUserEmail: document.getElementById("header-user-email"),
+  themeToggleBtn: document.getElementById("theme-toggle-btn"),
   cacheCountPill: document.getElementById("cache-count-pill"),
   logoutBtn: document.getElementById("logout-btn"),
 
@@ -74,7 +77,7 @@ const el = {
   uploadPreviewTbody: document.getElementById("upload-preview-tbody"),
 
   // Analyze
-  enrichCompany: document.getElementById("enrich-company"),
+  scrapeCompany: document.getElementById("scrape-company"),
   bypassCache: document.getElementById("bypass-cache"),
   analyzeForm: document.getElementById("analyze-form"),
   analyzeBtn: document.getElementById("analyze-btn"),
@@ -120,6 +123,14 @@ const el = {
   refreshKeysBtn: document.getElementById("refresh-keys-btn"),
   adminKeysEmpty: document.getElementById("admin-keys-empty"),
   adminKeysList: document.getElementById("admin-keys-list"),
+  refreshUsersBtn: document.getElementById("refresh-users-btn"),
+  addUserForm: document.getElementById("add-user-form"),
+  newUserEmail: document.getElementById("new-user-email"),
+  newUserPassword: document.getElementById("new-user-password"),
+  newUserRole: document.getElementById("new-user-role"),
+  addUserSubmitBtn: document.getElementById("add-user-submit-btn"),
+  addUserError: document.getElementById("add-user-error"),
+  adminUsersTbody: document.getElementById("admin-users-tbody"),
 
   // Modals
   detailModal: document.getElementById("detail-modal"),
@@ -319,6 +330,31 @@ function updateQuotaUI(payload = null) {
   }
 }
 
+function applyTheme(signedIn) {
+  if (!signedIn) {
+    document.documentElement.removeAttribute("data-theme");
+    return;
+  }
+  const saved = localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+  if (saved === "dark") {
+    document.documentElement.setAttribute("data-theme", "dark");
+    el.themeToggleBtn.textContent = "Light theme";
+    el.themeToggleBtn.setAttribute("aria-pressed", "true");
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    el.themeToggleBtn.textContent = "Dark theme";
+    el.themeToggleBtn.setAttribute("aria-pressed", "false");
+  }
+}
+
+function toggleTheme() {
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  const next = isDark ? "light" : "dark";
+  localStorage.setItem(THEME_STORAGE_KEY, next);
+  applyTheme(Boolean(state.user));
+  showToast(next === "dark" ? "Dark theme enabled" : "Light theme enabled");
+}
+
 /* ============================================================
    Navigation & Auth Gate
    ============================================================ */
@@ -332,6 +368,7 @@ function setView(viewName) {
 
   if (safeView === "admin-keys") {
     loadAdminKeys();
+    loadAdminUsers();
   }
 }
 
@@ -341,6 +378,7 @@ function applyAuthGate(user) {
 
   el.authGate.classList.toggle("hidden", signedIn);
   el.headerUserControls.classList.toggle("hidden", !signedIn);
+  applyTheme(signedIn);
 
   if (signedIn) {
     el.headerUserEmail.textContent = isAdminUser() ? `${state.user.email} (Admin)` : state.user.email;
@@ -355,6 +393,7 @@ function applyAuthGate(user) {
     el.navAdminKeysBtn.classList.add("hidden");
     state.lastResult = null;
     state.adminKeys = [];
+    state.adminUsers = [];
   }
 }
 
@@ -854,60 +893,7 @@ function renderResults(result) {
   updateStepper();
 }
 
-function formatCompanySizeClient(company) {
-  if (!company || typeof company !== "object") return "";
-  const raw = company.company_size || company.employeeCountRange || company.employees || "";
-  const text = String(raw || "").replace(/\bemployees?\b/gi, "").trim();
-  if (text) {
-    const plusMatch = /^(\d[\d,]*)\s*\+$/.exec(text);
-    if (plusMatch) return `${plusMatch[1].replaceAll(",", "")} -`;
-    const dashMatch = /^(\d[\d,]*)\s*[-–]\s*(\d[\d,]*)$/.exec(text);
-    if (dashMatch) return `${dashMatch[1].replaceAll(",", "")} - ${dashMatch[2].replaceAll(",", "")}`;
-    return text;
-  }
-  const n = Number(company.employees_in_linkedin ?? company.employee_count ?? NaN);
-  if (!Number.isFinite(n) || n < 1) return "";
-  if (n > 10000) return "10001 -";
-  if (n >= 5001) return "5001 - 10000";
-  if (n >= 1001) return "1001 - 5000";
-  if (n >= 501) return "501 - 1000";
-  if (n >= 201) return "201 - 500";
-  if (n >= 51) return "51 - 200";
-  if (n >= 11) return "11 - 50";
-  return "1 - 10";
-}
-
-function applyEnrichedCompanies(mergedResult, enrichedCompanies) {
-  if (!enrichedCompanies || typeof enrichedCompanies !== "object") return;
-  const companyList = Object.entries(enrichedCompanies);
-  if (companyList.length === 0) return;
-
-  mergedResult.profiles.forEach((profile, idx) => {
-    const data = profile.data || {};
-    const compObj = data.current_company && typeof data.current_company === "object" ? data.current_company : {};
-    const compLink = String(compObj.link || compObj.url || data.current_company_url || "").toLowerCase();
-    const compId = String(compObj.company_id || data.current_company_company_id || "").toLowerCase();
-
-    const found = companyList.find(([url, rec]) => {
-      const slug = url.split("/company/")[1]?.toLowerCase() || "";
-      return (compId && slug === compId) || (compLink && compLink.includes(slug)) || (rec?.id && String(rec.id).toLowerCase() === compId);
-    });
-    if (!found) return;
-
-    const compData = found[1];
-    profile.data = { ...data, _company: compData };
-    const flat = mergedResult.flattened_profiles[idx];
-    if (flat) {
-      const sizeStr = formatCompanySizeClient(compData);
-      if (sizeStr && !flat["Employees"]) flat["Employees"] = sizeStr;
-      const ind = compData.industries || compData.industry || "";
-      if (ind && !flat["Industry"]) flat["Industry"] = String(ind).trim();
-    }
-  });
-}
-
 async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
-  const enrichCompany = Boolean(el.enrichCompany?.checked);
   setLoading(true, `${batchLabel}Checking cache…`);
 
   const startRes = await fetch("/api/analyze-start", {
@@ -917,7 +903,7 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
       urls: batchUrls,
       input_metadata: inputMeta,
       bypass_cache: el.bypassCache.checked,
-      enrich_company: enrichCompany,
+      scrape_company: Boolean(el.scrapeCompany?.checked ?? true),
     }),
   });
 
@@ -935,7 +921,7 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
 
   updateQuotaUI(startData);
 
-  if (!startData.run_id && !startData.company_run_id) {
+  if (!startData.run_id) {
     return mergeOrderedResults(startData, {
       scraped_profiles: [],
       flattened_scraped_profiles: [],
@@ -943,26 +929,10 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
     });
   }
 
-  let activeRunId = startData.run_id || startData.company_run_id;
-  let activeUrls = startData.run_id ? startData.uncached_urls : startData.company_urls;
-  let pollMode = startData.run_id ? "person" : "company";
-  let mergedSoFar = startData.run_id
-    ? null
-    : mergeOrderedResults(startData, {
-        scraped_profiles: [],
-        flattened_scraped_profiles: [],
-        missing_urls: [],
-      });
-
   const startedAt = Date.now();
   while (true) {
     const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-    setLoading(
-      true,
-      pollMode === "company"
-        ? `${batchLabel}Enriching company details (${elapsedSec}s)…`
-        : `${batchLabel}Extracting (${elapsedSec}s)…`
-    );
+    setLoading(true, `${batchLabel}Extracting (${elapsedSec}s)…`);
 
     if (Date.now() - startedAt > MAX_POLL_WAIT_MS) {
       throw new Error("Timed out waiting for extraction to complete.");
@@ -974,11 +944,9 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        run_id: activeRunId,
-        uncached_urls: activeUrls,
+        run_id: startData.run_id,
+        uncached_urls: startData.uncached_urls,
         input_metadata: inputMeta,
-        mode: pollMode,
-        enrich_company: pollMode === "person" && enrichCompany,
       }),
     });
 
@@ -991,22 +959,8 @@ async function runSingleBatch(batchUrls, inputMeta, batchLabel) {
       throw new Error(pollData.detail || "Failed while checking extraction status.");
     }
 
-    if (pollData.status === "COMPANY_RUNNING" && pollMode === "person") {
-      updateQuotaUI(pollData);
-      mergedSoFar = mergeOrderedResults(startData, pollData);
-      activeRunId = pollData.company_run_id;
-      activeUrls = pollData.company_urls;
-      pollMode = "company";
-      continue;
-    }
-
     if (pollData.status === "SUCCEEDED") {
       updateQuotaUI(pollData);
-      if (pollMode === "company" && mergedSoFar) {
-        applyEnrichedCompanies(mergedSoFar, pollData.enriched_companies);
-        mergedSoFar.cached_profiles_count = pollData.cached_profiles_count;
-        return mergedSoFar;
-      }
       return mergeOrderedResults(startData, pollData);
     }
   }
@@ -1661,9 +1615,102 @@ function initPosterLight() {
   });
 }
 
+async function loadAdminUsers() {
+  if (!isAdminUser()) return;
+  try {
+    const res = await fetch("/api/admin-users", { cache: "no-store", credentials: "same-origin" });
+    if (res.status === 401) {
+      applyAuthGate(null);
+      return;
+    }
+    const data = await res.json();
+    if (!res.ok) return;
+    state.adminUsers = data.users || [];
+    renderAdminUsersList();
+  } catch {
+    // ignore
+  }
+}
+
+function renderAdminUsersList() {
+  el.adminUsersTbody.replaceChildren();
+  for (const u of state.adminUsers) {
+    const tr = document.createElement("tr");
+    const roleTd = document.createElement("td");
+    const rolePill = document.createElement("span");
+    rolePill.className = u.role === "admin" ? "pill pill-dark" : "pill";
+    rolePill.textContent = u.role === "admin" ? "Admin" : "User";
+    roleTd.appendChild(rolePill);
+
+    const createdStr = u.created_at ? new Date(u.created_at).toISOString().slice(0, 10) : "—";
+    const actionTd = document.createElement("td");
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger btn-sm";
+    delBtn.textContent = "Delete";
+    delBtn.disabled = u.id === state.user?.id;
+    delBtn.addEventListener("click", async () => {
+      const res = await fetch(`/api/admin-users?id=${encodeURIComponent(u.id)}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || "Could not delete user");
+        return;
+      }
+      state.adminUsers = data.users || [];
+      renderAdminUsersList();
+      showToast(`Removed ${u.email}`);
+    });
+    actionTd.appendChild(delBtn);
+
+    tr.append(
+      createTextCell(u.email),
+      roleTd,
+      createTextCell(createdStr, "tabular"),
+      actionTd
+    );
+    el.adminUsersTbody.appendChild(tr);
+  }
+}
+
+async function handleAddUser(event) {
+  event.preventDefault();
+  el.addUserError.classList.add("hidden");
+
+  const email = el.newUserEmail.value.trim();
+  const password = el.newUserPassword.value;
+  const role = el.newUserRole.value === "admin" ? "admin" : "user";
+  if (!email || !password) {
+    el.addUserError.textContent = "Enter both user email and password.";
+    el.addUserError.classList.remove("hidden");
+    return;
+  }
+
+  el.addUserSubmitBtn.disabled = true;
+  try {
+    const res = await fetch("/api/admin-users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, role }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to save user.");
+
+    el.addUserForm.reset();
+    state.adminUsers = data.users || [];
+    renderAdminUsersList();
+    showToast(`Saved ${data.user.email} (${data.user.role})`);
+  } catch (err) {
+    el.addUserError.textContent = err.message;
+    el.addUserError.classList.remove("hidden");
+  } finally {
+    el.addUserSubmitBtn.disabled = false;
+  }
+}
+
 // Auth & Navigation
 el.authForm.addEventListener("submit", handleAuthSubmit);
 el.logoutBtn.addEventListener("click", handleLogout);
+el.themeToggleBtn.addEventListener("click", toggleTheme);
 el.navWorkbenchBtn.addEventListener("click", () => setView("workbench"));
 el.navAdminKeysBtn.addEventListener("click", () => setView("admin-keys"));
 el.adminBackWorkbenchBtn.addEventListener("click", () => setView("workbench"));
@@ -1730,6 +1777,8 @@ el.toggleNewKeyBtn.addEventListener("click", () => {
 });
 el.addKeyForm.addEventListener("submit", handleAddKey);
 el.refreshKeysBtn.addEventListener("click", loadAdminKeys);
+el.addUserForm.addEventListener("submit", handleAddUser);
+el.refreshUsersBtn.addEventListener("click", loadAdminUsers);
 el.editKeyForm.addEventListener("submit", handleEditKeySubmit);
 
 // Modals

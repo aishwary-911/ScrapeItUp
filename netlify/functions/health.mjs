@@ -1,5 +1,5 @@
 import { getSessionUser } from "./lib/auth.mjs";
-import { buildQuotaContext } from "./lib/brightdata.mjs";
+import { buildQuotaContext } from "./lib/scraper.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { errorResponse, handlePreflight, jsonResponse } from "./lib/http.mjs";

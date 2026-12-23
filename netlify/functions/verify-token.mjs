@@ -1,5 +1,5 @@
 import { requireAdmin, requireAuth } from "./lib/auth.mjs";
-import { verifyBrightDataKey } from "./lib/brightdata.mjs";
+import { verifyScraperKey } from "./lib/scraper.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import {
@@ -40,10 +40,7 @@ export async function handler(event) {
     if (!body.api_key) {
       throw new HttpError(400, "api_key is required.");
     }
-    const result = await verifyBrightDataKey(
-      body.api_key,
-      body.dataset_id || settings.brightDataDatasetId
-    );
+    const result = await verifyScraperKey(body.api_key);
     return jsonResponse(200, result, event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 import { requireAdmin, requireAuth } from "./lib/auth.mjs";
-import { verifyBrightDataKey } from "./lib/brightdata.mjs";
+import { verifyScraperKey } from "./lib/scraper.mjs";
 import { createStoreFromSettings, formatApiKeyPublic } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
 import { currentDateUtc, currentMonthUtc, encryptSecret, maskApiKey } from "./lib/crypto.mjs";
@@ -99,7 +99,7 @@ export async function handler(event) {
       const monthlyLimit = validateMonthlyLimit(body.monthly_limit, settings.defaultKeyMonthlyLimit);
 
       if (body.verify === true) {
-        await verifyBrightDataKey(rawKey, settings.brightDataDatasetId);
+        await verifyScraperKey(rawKey);
       }
 
       const created = await store.createApiKey({
