@@ -1,7 +1,10 @@
 /**
  * Structured 19-column (+ optional Comparison Match) CSV formatter for ScrapeItUp.
- * Supports Apify LinkedIn People Profiles payloads.
+ * Supports Apify LinkedIn People Profiles payloads and English translation of
+ * non-English Job Titles and Headlines in output.
  */
+
+import { needsEnglishTranslation, translateTextsToEnglish } from "./translate.mjs";
 
 export const REPORT_HEADERS = [
   "S.no",
@@ -726,8 +729,57 @@ export function buildReportRows(records, metadataByUrl = {}) {
   });
 }
 
-export function profilesToCsvString(records, metadataByUrl = {}, comparisonByUrl = null) {
+export async function buildTranslatedReportRows(records, metadataByUrl = {}, options = {}) {
   const rows = buildReportRows(records, metadataByUrl);
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+
+  const topTitles = records.map((rec) => {
+    const rawItem = rec?.data ?? rec;
+    const all = flattenExperienceEntries(rawItem);
+    const topPos = all[0] || {};
+    return asCleanText(firstPresent(topPos, "title", "job_title", "jobTitle", "position", "role"));
+  });
+
+  const candidates = [];
+  rows.forEach((row, idx) => {
+    if (needsEnglishTranslation(row["Designation"])) candidates.push(row["Designation"]);
+    if (needsEnglishTranslation(row["Headline"])) candidates.push(row["Headline"]);
+    if (topTitles[idx] && needsEnglishTranslation(topTitles[idx])) {
+      candidates.push(topTitles[idx]);
+    }
+  });
+
+  if (candidates.length === 0) return rows;
+
+  const translatedMap = await translateTextsToEnglish(candidates, options);
+
+  rows.forEach((row, idx) => {
+    const desig = row["Designation"];
+    if (desig && translatedMap.has(desig)) {
+      row["Designation"] = sanitizeCsvCell(translatedMap.get(desig));
+    }
+
+    const head = row["Headline"];
+    if (head && translatedMap.has(head)) {
+      row["Headline"] = sanitizeCsvCell(translatedMap.get(head));
+    }
+
+    const topTitle = topTitles[idx];
+    const presExp = row["Present Experience"];
+    if (topTitle && translatedMap.has(topTitle) && presExp) {
+      const enTitle = translatedMap.get(topTitle);
+      if (enTitle && enTitle !== topTitle && presExp.startsWith(topTitle)) {
+        row["Present Experience"] = sanitizeCsvCell(
+          `${enTitle}${presExp.slice(topTitle.length)}`
+        );
+      }
+    }
+  });
+
+  return rows;
+}
+
+function formatRowsToCsvString(records, rows, comparisonByUrl = null) {
   const hasComparison =
     comparisonByUrl &&
     typeof comparisonByUrl === "object" &&
@@ -749,4 +801,19 @@ export function profilesToCsvString(records, metadataByUrl = {}, comparisonByUrl
     lines.push(cells.join(","));
   });
   return lines.join("\r\n");
+}
+
+export function profilesToCsvString(records, metadataByUrl = {}, comparisonByUrl = null) {
+  const rows = buildReportRows(records, metadataByUrl);
+  return formatRowsToCsvString(records, rows, comparisonByUrl);
+}
+
+export async function profilesToCsvStringAsync(
+  records,
+  metadataByUrl = {},
+  comparisonByUrl = null,
+  options = {}
+) {
+  const rows = await buildTranslatedReportRows(records, metadataByUrl, options);
+  return formatRowsToCsvString(records, rows, comparisonByUrl);
 }

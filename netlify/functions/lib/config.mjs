@@ -10,7 +10,7 @@ export function getSettings() {
   const ttlRaw = Number.parseInt(process.env.CACHE_TTL_DAYS || "30", 10);
   const maxUrlsRaw = Number.parseInt(process.env.MAX_URLS_PER_RUN || "25", 10);
   const maxChargeRaw = Number.parseFloat(process.env.MAX_TOTAL_CHARGE_USD || "0.50");
-  const maxExportRaw = Number.parseInt(process.env.MAX_EXPORT_ROWS || "500", 10);
+  const maxExportRaw = Number.parseInt(process.env.MAX_EXPORT_ROWS || "10000", 10);
   const rateWindowRaw = Number.parseInt(process.env.RATE_LIMIT_WINDOW_SEC || "900", 10);
   const defaultLimitRaw = Number.parseInt(process.env.DEFAULT_KEY_MONTHLY_LIMIT || "5000", 10);
 
@@ -48,7 +48,7 @@ export function getSettings() {
     allowedOrigins,
     cacheTtlDays: Number.isFinite(ttlRaw) && ttlRaw >= 1 ? ttlRaw : 30,
     maxUrlsPerRun: Number.isFinite(maxUrlsRaw) && maxUrlsRaw >= 1 ? Math.min(maxUrlsRaw, 100) : 25,
-    maxExportRows: Number.isFinite(maxExportRaw) && maxExportRaw >= 1 ? Math.min(maxExportRaw, 1000) : 500,
+    maxExportRows: Number.isFinite(maxExportRaw) && maxExportRaw >= 1 ? Math.min(maxExportRaw, 50000) : 10000,
     rateLimitWindowSec: Number.isFinite(rateWindowRaw) && rateWindowRaw >= 10 ? rateWindowRaw : 900,
   };
 }

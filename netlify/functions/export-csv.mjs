@@ -1,7 +1,7 @@
 import { requireAuth } from "./lib/auth.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
-import { profilesToCsvString } from "./lib/csv.mjs";
+import { profilesToCsvStringAsync } from "./lib/csv.mjs";
 import {
   assertSameOriginOrAllowed,
   csvResponse,
@@ -47,21 +47,23 @@ export async function handler(event) {
           `Too many profiles in export (max ${settings.maxExportRows}).`
         );
       }
-      const userSaved = await store.listUserProfiles(user.id);
-      const savedByUrl = new Map(userSaved.map((r) => [r.normalized_url, r]));
+      const normalizedEntries = body.urls.map((raw) => normalizeLinkedinUrl(raw));
+      const cacheMap = await store.getCachedProfilesBatch(
+        normalizedEntries.map((e) => e.normalizedUrl),
+        Math.max(settings.cacheTtlDays, 36500)
+      );
 
-      for (const raw of body.urls) {
-        const { normalizedUrl, slug } = normalizeLinkedinUrl(raw);
-        const hit =
-          savedByUrl.get(normalizedUrl) ||
-          (await store.getCachedProfile(normalizedUrl, Math.max(settings.cacheTtlDays, 365)));
+      for (const { normalizedUrl, slug } of normalizedEntries) {
+        const hit = cacheMap.get(normalizedUrl);
         exportRecords.push(
-          hit || {
-            normalized_url: normalizedUrl,
-            slug,
-            fetched_at: new Date().toISOString(),
-            data: {},
-          }
+          hit
+            ? { normalized_url: normalizedUrl, slug, ...hit }
+            : {
+                normalized_url: normalizedUrl,
+                slug,
+                fetched_at: new Date().toISOString(),
+                data: {},
+              }
         );
       }
     } else if (Array.isArray(body.profiles) && body.profiles.length > 0) {
@@ -96,7 +98,7 @@ export async function handler(event) {
         ? "compared_extracted_profiles.csv"
         : "linkedin_profiles.csv";
 
-    const csvText = profilesToCsvString(exportRecords, metadataByUrl, comparisonByUrl);
+    const csvText = await profilesToCsvStringAsync(exportRecords, metadataByUrl, comparisonByUrl);
     return csvResponse(csvText, downloadName, event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);

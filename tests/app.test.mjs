@@ -30,10 +30,16 @@ import {
   maskApiKey,
 } from "../netlify/functions/lib/crypto.mjs";
 import {
+  buildTranslatedReportRows,
   flattenProfile,
   profilesToCsvString,
+  profilesToCsvStringAsync,
   REPORT_HEADERS,
 } from "../netlify/functions/lib/csv.mjs";
+import {
+  clearTranslationCacheForTest,
+  needsEnglishTranslation,
+} from "../netlify/functions/lib/translate.mjs";
 import { HttpError } from "../netlify/functions/lib/http.mjs";
 import { normalizeLinkedinUrl, normalizeUrlList } from "../netlify/functions/lib/url.mjs";
 import {
@@ -848,4 +854,222 @@ test("RBAC key secrecy, admin key switching, 5000 limit hard-block, rollover, an
   );
   assert.ok(sqlOut.includes("INSERT INTO users"));
   assert.ok(sqlOut.includes("scrypt$16384$8$1$"));
+});
+
+test("N+1 query elimination: batch cache read, batch upsert, and batch user-linking execute in O(1) DB calls", async () => {
+  const settings = {
+    ...getSettings(),
+    authSigningSecret: "test-signing-secret-at-least-32-chars!!",
+    apiKeyEncryptionSecret: "test-key-encrypt-secret-32-chars-ok!!",
+  };
+  const store = new MemoryStore();
+  await store.createUser({
+    id: "batch-u1",
+    email: "batch@example.com",
+    passwordHash: await hashPassword("BatchPass123!"),
+    role: "user",
+  });
+  await store.createApiKey({
+    id: "batch-k1",
+    name: "Batch Key",
+    keyCiphertext: encryptSecret("apify_api_batch_key_123456", settings),
+    maskedKey: maskApiKey("apify_api_batch_key_123456"),
+    setActive: true,
+  });
+
+  // Seed 3 cached profiles
+  for (let i = 1; i <= 3; i += 1) {
+    await store.upsertProfile(`https://www.linkedin.com/in/cached-${i}`, `cached-${i}`, {
+      firstName: "Cached",
+      lastName: String(i),
+    });
+  }
+
+  // Spy on single-row vs batch store methods
+  const counts = {
+    getSingle: 0,
+    getBatch: 0,
+    upsertSingle: 0,
+    upsertBatch: 0,
+    linkSingle: 0,
+    linkBatch: 0,
+  };
+  const origGet = store.getCachedProfile.bind(store);
+  const origGetBatch = store.getCachedProfilesBatch.bind(store);
+  const origUpsert = store.upsertProfile.bind(store);
+  const origUpsertBatch = store.upsertProfilesBatch.bind(store);
+  const origLink = store.linkUserProfile.bind(store);
+  const origLinkBatch = store.linkUserProfilesBatch.bind(store);
+
+  store.getCachedProfile = async (...a) => { counts.getSingle += 1; return origGet(...a); };
+  store.getCachedProfilesBatch = async (...a) => { counts.getBatch += 1; return origGetBatch(...a); };
+  store.upsertProfile = async (...a) => { counts.upsertSingle += 1; return origUpsert(...a); };
+  store.upsertProfilesBatch = async (...a) => { counts.upsertBatch += 1; return origUpsertBatch(...a); };
+  store.linkUserProfile = async (...a) => { counts.linkSingle += 1; return origLink(...a); };
+  store.linkUserProfilesBatch = async (...a) => { counts.linkBatch += 1; return origLinkBatch(...a); };
+
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes("/runs?")) {
+      return new Response(JSON.stringify({ data: { id: "run_batch_1", status: "RUNNING" } }), { status: 201 });
+    }
+    if (s.includes("/actor-runs/")) {
+      return new Response(
+        JSON.stringify({ data: { id: "run_batch_1", status: "SUCCEEDED", defaultDatasetId: "ds_b1" } }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify([
+        { inputUrl: "https://www.linkedin.com/in/live-1", firstName: "Live", lastName: "One" },
+        { inputUrl: "https://www.linkedin.com/in/live-2", firstName: "Live", lastName: "Two" },
+        { inputUrl: "https://www.linkedin.com/in/live-3", firstName: "Live", lastName: "Three" },
+      ]),
+      { status: 200 }
+    );
+  };
+
+  const rawUrls = [
+    "https://www.linkedin.com/in/cached-1",
+    "https://www.linkedin.com/in/cached-2",
+    "https://www.linkedin.com/in/cached-3",
+    "https://www.linkedin.com/in/live-1",
+    "https://www.linkedin.com/in/live-2",
+    "https://www.linkedin.com/in/live-3",
+  ];
+
+  await startAnalysis({
+    rawUrls,
+    userId: "batch-u1",
+    userRole: "user",
+    settings,
+    store,
+    fetchImpl: mockFetch,
+  });
+  await pollAnalysisStatus({
+    runId: "run_batch_1",
+    userId: "batch-u1",
+    userRole: "user",
+    settings,
+    store,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(counts.getSingle, 0, "Should never call single getCachedProfile in loop");
+  assert.equal(counts.getBatch, 1, "Should execute 1 batch cache read");
+  assert.equal(counts.upsertSingle, 0, "Should never call single upsertProfile in loop");
+  assert.equal(counts.upsertBatch, 1, "Should execute 1 batch profile upsert");
+  assert.equal(counts.linkSingle, 0, "Should never call single linkUserProfile in loop");
+  assert.equal(counts.linkBatch, 2, "Should execute batch link once for hits and once for live results");
+});
+
+test("Translation translates non-English Job Titles and Headlines to English while skipping English", async () => {
+  clearTranslationCacheForTest();
+  assert.equal(needsEnglishTranslation("Senior Software Engineer"), false);
+  assert.equal(needsEnglishTranslation("Chairman and CEO at Microsoft"), false);
+  assert.equal(needsEnglishTranslation("Geschäftsführer"), true);
+  assert.equal(needsEnglishTranslation("Directeur Général chez Acme"), true);
+  assert.equal(needsEnglishTranslation("ソフトウェアエンジニア"), true);
+
+  let translateCalls = 0;
+  const mockTranslateFetch = async (url) => {
+    translateCalls += 1;
+    const u = new URL(String(url));
+    const q = u.searchParams.get("q");
+    const dict = {
+      "Geschäftsführer": ["Managing Director", "de"],
+      "Directeur Général chez Acme": ["Managing Director at Acme", "fr"],
+      "Président Fondateur": ["Founding President", "fr"],
+    };
+    const [out, lang] = dict[q] || [q, "en"];
+    return new Response(JSON.stringify([[[out, q]], null, lang]), { status: 200 });
+  };
+
+  const records = [
+    {
+      normalized_url: "https://www.linkedin.com/in/english-person",
+      fetched_at: "2026-12-27T00:00:00Z",
+      data: {
+        first_name: "Jane",
+        last_name: "Smith",
+        headline: "VP of Engineering at Acme",
+        experience: [
+          {
+            title: "VP of Engineering",
+            company: "Acme",
+            start_date: "2022-01",
+            end_date: "Present",
+          },
+        ],
+      },
+    },
+    {
+      normalized_url: "https://www.linkedin.com/in/french-person",
+      fetched_at: "2026-12-27T00:00:00Z",
+      data: {
+        first_name: "Jean",
+        last_name: "Dupont",
+        headline: "Directeur Général chez Acme",
+        experience: [
+          {
+            title: "Président Fondateur",
+            company: "Acme",
+            start_date: "2021-01",
+            end_date: "Present",
+          },
+        ],
+      },
+    },
+    {
+      normalized_url: "https://www.linkedin.com/in/german-person",
+      fetched_at: "2026-12-27T00:00:00Z",
+      data: {
+        first_name: "Hans",
+        last_name: "Müller",
+        headline: "Geschäftsführer",
+        experience: [
+          {
+            title: "Geschäftsführer",
+            company: "GmbH Test",
+            start_date: "2020-05",
+            end_date: "Present",
+          },
+        ],
+      },
+    },
+  ];
+
+  const rows = await buildTranslatedReportRows(records, {}, { fetchImpl: mockTranslateFetch });
+  // Only 3 unique foreign strings translated (deduplicated across Designation, Headline & Present Experience)
+  assert.equal(translateCalls, 3);
+  assert.equal(rows[0]["Designation"], "VP of Engineering");
+  assert.equal(rows[0]["Headline"], "VP of Engineering at Acme");
+
+  assert.equal(rows[1]["Designation"], "Founding President");
+  assert.equal(rows[1]["Headline"], "Managing Director at Acme");
+  assert.ok(rows[1]["Present Experience"].startsWith("Founding President at Acme"));
+
+  assert.equal(rows[2]["Designation"], "Managing Director");
+  assert.equal(rows[2]["Headline"], "Managing Director");
+  assert.ok(rows[2]["Present Experience"].startsWith("Managing Director at GmbH Test"));
+
+  const csvOut = await profilesToCsvStringAsync(records, {}, null, { fetchImpl: mockTranslateFetch });
+  assert.ok(csvOut.includes("Founding President"));
+  // Second call hits warm cache -> 0 new HTTP requests!
+  assert.equal(translateCalls, 3);
+});
+
+test("Upload limits removed: 1-row minimum and >500-row CSV uploads parse completely without cap", () => {
+  // Single headerless URL works (no minimum row count requirement)
+  const single = extractStructuredInputRows(readCsvText("https://www.linkedin.com/in/solo-user"));
+  assert.equal(single.rows.length, 1);
+  assert.equal(single.rows[0].url, "https://www.linkedin.com/in/solo-user");
+
+  // 650-row CSV upload parses all 650 rows cleanly (previously capped at 500)
+  const lines = ["Email,Linkedin URL"];
+  for (let i = 1; i <= 650; i += 1) {
+    lines.push(`user${i}@example.com,https://www.linkedin.com/in/profile-${i}`);
+  }
+  const bulk = extractStructuredInputRows(readCsvText(lines.join("\n")));
+  assert.equal(bulk.rows.length, 650);
 });

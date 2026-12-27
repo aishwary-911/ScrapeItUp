@@ -110,9 +110,15 @@ export async function verifyScraperKey(rawKey, fetchImpl = fetch) {
  */
 export async function buildQuotaContext(store, userRole) {
   const isAdmin = userRole === "admin";
+  let allKeys = null;
   let activeRow = null;
   try {
-    activeRow = await store.getActiveApiKey();
+    if (isAdmin) {
+      allKeys = await store.listApiKeys();
+      activeRow = allKeys.find((k) => k.is_active) || null;
+    } else {
+      activeRow = await store.getActiveApiKey();
+    }
   } catch (err) {
     if (err?.code === "PGRST205" || err?.code === "42P01") {
       return {
@@ -131,7 +137,7 @@ export async function buildQuotaContext(store, userRole) {
       ...(isAdmin
         ? {
             active_key_summary: null,
-            api_keys_count: (await store.listApiKeys()).length,
+            api_keys_count: allKeys.length,
             has_alternative_keys: false,
           }
         : {}),
@@ -145,10 +151,9 @@ export async function buildQuotaContext(store, userRole) {
   };
 
   if (isAdmin) {
-    const all = await store.listApiKeys();
     ctx.active_key_summary = pub;
-    ctx.api_keys_count = all.length;
-    ctx.has_alternative_keys = all.length > 1;
+    ctx.api_keys_count = allKeys.length;
+    ctx.has_alternative_keys = allKeys.length > 1;
   }
   return ctx;
 }
@@ -172,14 +177,17 @@ export async function startAnalysis({
     throw new HttpError(400, `Maximum ${settings.maxUrlsPerRun} profiles per extraction batch.`);
   }
 
+  const orderedUrls = entries.map((e) => e.normalizedUrl);
   const cachedProfiles = [];
   const uncachedEntries = [];
 
-  for (const entry of entries) {
-    if (!bypassCache) {
-      const cached = await store.getCachedProfile(entry.normalizedUrl, settings.cacheTtlDays);
+  if (!bypassCache) {
+    const cacheMap = await store.getCachedProfilesBatch(orderedUrls, settings.cacheTtlDays);
+    const cacheHitUrls = [];
+    for (const entry of entries) {
+      const cached = cacheMap.get(entry.normalizedUrl);
       if (cached) {
-        await store.linkUserProfile(userId, entry.normalizedUrl);
+        cacheHitUrls.push(entry.normalizedUrl);
         cachedProfiles.push({
           normalized_url: entry.normalizedUrl,
           slug: entry.slug,
@@ -187,13 +195,16 @@ export async function startAnalysis({
           fetched_at: cached.fetched_at,
           data: cached.data,
         });
-        continue;
+      } else {
+        uncachedEntries.push(entry);
       }
     }
-    uncachedEntries.push(entry);
+    if (cacheHitUrls.length > 0) {
+      await store.linkUserProfilesBatch(userId, cacheHitUrls);
+    }
+  } else {
+    uncachedEntries.push(...entries);
   }
-
-  const orderedUrls = entries.map((e) => e.normalizedUrl);
 
   // All requested URLs served from cache — zero upstream calls or quota consumed.
   if (uncachedEntries.length === 0) {
@@ -496,9 +507,8 @@ export async function pollAnalysisStatus({
     matchedByUrl.set(remainingEntries[i].normalizedUrl, unmatchedItems[i]);
   }
 
-  const scrapedProfiles = [];
+  const toPersist = [];
   const missingUrls = [];
-  let billableCount = 0;
 
   for (const entry of expectedEntries) {
     const item = matchedByUrl.get(entry.normalizedUrl);
@@ -512,18 +522,32 @@ export async function pollAnalysisStatus({
         (item.error && !item.firstName && !item.first_name && !item.fullName && !item.name)
     );
     if (!isErrorItem) {
-      billableCount += 1;
-      const fetchedAt = await store.upsertProfile(entry.normalizedUrl, entry.slug, item);
-      await store.linkUserProfile(userId, entry.normalizedUrl);
-      scrapedProfiles.push({
-        normalized_url: entry.normalizedUrl,
+      toPersist.push({
+        normalizedUrl: entry.normalizedUrl,
         slug: entry.slug,
-        source: "live",
-        fetched_at: fetchedAt,
-        data: item,
+        rawJson: item,
       });
     } else {
       missingUrls.push(entry.normalizedUrl);
+    }
+  }
+
+  const billableCount = toPersist.length;
+  const scrapedProfiles = [];
+  if (billableCount > 0) {
+    const fetchedAt = await store.upsertProfilesBatch(toPersist);
+    await store.linkUserProfilesBatch(
+      userId,
+      toPersist.map((p) => p.normalizedUrl)
+    );
+    for (const p of toPersist) {
+      scrapedProfiles.push({
+        normalized_url: p.normalizedUrl,
+        slug: p.slug,
+        source: "live",
+        fetched_at: fetchedAt,
+        data: p.rawJson,
+      });
     }
   }
 

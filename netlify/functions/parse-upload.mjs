@@ -16,7 +16,7 @@ import {
   readXlsxBuffer,
 } from "./lib/xlsx-reader.mjs";
 
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB raw file size cap
+const MAX_UPLOAD_BYTES = 4_200_000; // Fits safely inside Netlify's 6 MB base64 JSON Lambda limit
 
 export async function handler(event) {
   const settings = getSettings();
@@ -41,8 +41,8 @@ export async function handler(event) {
       subject: user.id,
     });
 
-    // Base64 of 2 MB is ~2.7 MB, allow 3 MB JSON body
-    const body = parseJsonBody(event, 3_200_000);
+    // Base64 of 4.2 MB is ~5.6 MB, fitting safely inside Netlify's 6 MB Lambda payload limit
+    const body = parseJsonBody(event, 5_900_000);
     const filename = String(body.filename || "").trim().toLowerCase();
     const contentBase64 = String(body.content_base64 || "").trim();
 
@@ -55,7 +55,7 @@ export async function handler(event) {
       throw new HttpError(400, "Uploaded file is empty.");
     }
     if (buffer.length > MAX_UPLOAD_BYTES) {
-      throw new HttpError(413, "File exceeds maximum allowed size of 2 MB.");
+      throw new HttpError(413, "File exceeds Netlify's 4.2 MB upload payload limit.");
     }
 
     let matrix;
@@ -79,7 +79,7 @@ export async function handler(event) {
       throw new HttpError(400, "Only .xlsx and .csv files are supported.");
     }
 
-    const result = extractStructuredInputRows(matrix, settings.maxExportRows);
+    const result = extractStructuredInputRows(matrix);
     return jsonResponse(200, result, event, settings);
   } catch (err) {
     return errorResponse(err, event, settings);

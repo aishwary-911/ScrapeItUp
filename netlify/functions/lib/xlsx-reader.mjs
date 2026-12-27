@@ -3,9 +3,9 @@ import zlib from "node:zlib";
 import { HttpError } from "./http.mjs";
 import { normalizeLinkedinUrl } from "./url.mjs";
 
-const MAX_ZIP_ENTRIES = 64;
-const MAX_ENTRY_BYTES = 10 * 1024 * 1024; // 10 MB zip-bomb guard
-const MAX_ROWS = 500;
+const MAX_ZIP_ENTRIES = 128;
+const MAX_ENTRY_BYTES = 20 * 1024 * 1024; // 20 MB zip-bomb safety ceiling
+const MAX_ROWS = Number.POSITIVE_INFINITY;
 
 function decodeXmlEntities(str) {
   return String(str || "")

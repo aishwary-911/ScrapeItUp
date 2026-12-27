@@ -218,26 +218,53 @@ export class MemoryStore {
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {
+    const map = await this.getCachedProfilesBatch([normalizedUrl], ttlDays);
+    return map.get(normalizedUrl) || null;
+  }
+
+  async getCachedProfilesBatch(normalizedUrls, ttlDays) {
     this._loadFromDisk();
-    const entry = this.profiles.get(normalizedUrl);
-    if (!entry || !isWithinTtl(entry.fetched_at, ttlDays)) return null;
-    return entry;
+    const out = new Map();
+    for (const url of normalizedUrls || []) {
+      const entry = this.profiles.get(url);
+      if (entry && isWithinTtl(entry.fetched_at, ttlDays)) {
+        out.set(url, entry);
+      }
+    }
+    return out;
   }
 
   async upsertProfile(normalizedUrl, slug, data) {
+    return this.upsertProfilesBatch([{ normalizedUrl, slug, rawJson: data }]);
+  }
+
+  async upsertProfilesBatch(items) {
     this._loadFromDisk();
     const fetchedAt = new Date().toISOString();
-    this.profiles.set(normalizedUrl, { data, slug, fetched_at: fetchedAt });
-    this._saveToDisk();
+    for (const item of items || []) {
+      this.profiles.set(item.normalizedUrl, {
+        data: item.rawJson,
+        slug: item.slug,
+        fetched_at: fetchedAt,
+      });
+    }
+    if ((items || []).length > 0) this._saveToDisk();
     return fetchedAt;
   }
 
   async linkUserProfile(userId, normalizedUrl) {
+    return this.linkUserProfilesBatch(userId, [normalizedUrl]);
+  }
+
+  async linkUserProfilesBatch(userId, normalizedUrls) {
+    const unique = [...new Set((normalizedUrls || []).filter(Boolean))];
+    if (unique.length === 0) return;
     this._loadFromDisk();
     if (!this.userLinks.has(userId)) {
       this.userLinks.set(userId, new Set());
     }
-    this.userLinks.get(userId).add(normalizedUrl);
+    const set = this.userLinks.get(userId);
+    for (const u of unique) set.add(u);
     this._saveToDisk();
   }
 
@@ -586,43 +613,89 @@ class SupabaseRestStore {
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {
-    const { data, error } = await this.client
-      .from("profile_cache")
-      .select("raw_json, fetched_at")
-      .eq("normalized_url", normalizedUrl)
-      .maybeSingle();
+    const map = await this.getCachedProfilesBatch([normalizedUrl], ttlDays);
+    return map.get(normalizedUrl) || null;
+  }
 
-    if (error) throw supabaseErr("cache read", error);
-    if (!data || !isWithinTtl(data.fetched_at, ttlDays)) return null;
-    return {
-      data: data.raw_json,
-      fetched_at: new Date(data.fetched_at).toISOString(),
-    };
+  async getCachedProfilesBatch(normalizedUrls, ttlDays) {
+    const unique = [...new Set((normalizedUrls || []).filter(Boolean))];
+    const out = new Map();
+    if (unique.length === 0) return out;
+
+    // Prefer single-roundtrip POST RPC (avoids GET query-string URI length caps on large batches)
+    const { data: rpcRows, error: rpcErr } = await this.client.rpc(
+      "get_cached_profiles_batch",
+      { p_urls: unique }
+    );
+    if (!rpcErr && Array.isArray(rpcRows)) {
+      for (const row of rpcRows) {
+        if (row && isWithinTtl(row.fetched_at, ttlDays)) {
+          out.set(row.normalized_url, {
+            data: row.raw_json,
+            fetched_at: new Date(row.fetched_at).toISOString(),
+          });
+        }
+      }
+      return out;
+    }
+
+    // Fallback when RPC has not been applied yet: chunked IN queries (50 URLs per slice)
+    const SLICE = 50;
+    for (let i = 0; i < unique.length; i += SLICE) {
+      const slice = unique.slice(i, i + SLICE);
+      const { data, error } = await this.client
+        .from("profile_cache")
+        .select("normalized_url, raw_json, fetched_at")
+        .in("normalized_url", slice);
+      if (error) throw supabaseErr("cache batch read", error);
+      for (const row of data || []) {
+        if (isWithinTtl(row.fetched_at, ttlDays)) {
+          out.set(row.normalized_url, {
+            data: row.raw_json,
+            fetched_at: new Date(row.fetched_at).toISOString(),
+          });
+        }
+      }
+    }
+    return out;
   }
 
   async upsertProfile(normalizedUrl, slug, rawJson) {
+    return this.upsertProfilesBatch([{ normalizedUrl, slug, rawJson }]);
+  }
+
+  async upsertProfilesBatch(items) {
+    const list = items || [];
     const fetchedAt = new Date().toISOString();
-    const { error } = await this.client.from("profile_cache").upsert(
-      {
-        normalized_url: normalizedUrl,
-        slug,
-        raw_json: rawJson,
-        fetched_at: fetchedAt,
-      },
-      { onConflict: "normalized_url" }
-    );
-    if (error) throw supabaseErr("cache write", error);
+    if (list.length === 0) return fetchedAt;
+    const rows = list.map((item) => ({
+      normalized_url: item.normalizedUrl,
+      slug: item.slug,
+      raw_json: item.rawJson,
+      fetched_at: fetchedAt,
+    }));
+    const { error } = await this.client
+      .from("profile_cache")
+      .upsert(rows, { onConflict: "normalized_url" });
+    if (error) throw supabaseErr("cache batch write", error);
     return fetchedAt;
   }
 
   async linkUserProfile(userId, normalizedUrl) {
+    return this.linkUserProfilesBatch(userId, [normalizedUrl]);
+  }
+
+  async linkUserProfilesBatch(userId, normalizedUrls) {
+    const unique = [...new Set((normalizedUrls || []).filter(Boolean))];
+    if (unique.length === 0) return;
+    const rows = unique.map((normalizedUrl) => ({
+      user_id: userId,
+      normalized_url: normalizedUrl,
+    }));
     const { error } = await this.client
       .from("user_profiles")
-      .upsert(
-        { user_id: userId, normalized_url: normalizedUrl },
-        { onConflict: "user_id,normalized_url" }
-      );
-    if (error) throw supabaseErr("user_profiles link", error);
+      .upsert(rows, { onConflict: "user_id,normalized_url" });
+    if (error) throw supabaseErr("user_profiles batch link", error);
   }
 
   async listUserProfiles(userId) {
@@ -723,9 +796,23 @@ class SupabaseRestStore {
       .order("is_active", { ascending: false })
       .order("created_at", { ascending: true });
     if (error) throw supabaseErr("api_keys list", error);
+
+    const month = currentMonthUtc();
+    const now = new Date().toISOString();
+    const staleIds = [];
     const out = [];
     for (const row of data || []) {
-      out.push(await this._syncKeyRollover(row));
+      const rolled = applyMonthRollover(row, month);
+      if (rolled._rolledOver) staleIds.push(rolled.id);
+      const { _rolledOver, ...clean } = rolled;
+      out.push(clean);
+    }
+    if (staleIds.length > 0) {
+      const { error: rollErr } = await this.client
+        .from("api_keys")
+        .update({ used_count: 0, usage_month: month, updated_at: now })
+        .in("id", staleIds);
+      if (rollErr) throw supabaseErr("api_keys batch rollover", rollErr);
     }
     return out;
   }
@@ -1110,45 +1197,72 @@ class PostgresStore {
   }
 
   async getCachedProfile(normalizedUrl, ttlDays) {
+    const map = await this.getCachedProfilesBatch([normalizedUrl], ttlDays);
+    return map.get(normalizedUrl) || null;
+  }
+
+  async getCachedProfilesBatch(normalizedUrls, ttlDays) {
     await this.ensureTables();
+    const unique = [...new Set((normalizedUrls || []).filter(Boolean))];
+    const out = new Map();
+    if (unique.length === 0) return out;
     const res = await this.pool.query(
-      "SELECT raw_json, fetched_at FROM profile_cache WHERE normalized_url = $1",
-      [normalizedUrl]
+      "SELECT normalized_url, raw_json, fetched_at FROM profile_cache WHERE normalized_url = ANY($1::text[])",
+      [unique]
     );
-    const row = res.rows[0];
-    if (!row || !isWithinTtl(row.fetched_at, ttlDays)) return null;
-    return {
-      data: row.raw_json,
-      fetched_at: new Date(row.fetched_at).toISOString(),
-    };
+    for (const row of res.rows) {
+      if (isWithinTtl(row.fetched_at, ttlDays)) {
+        out.set(row.normalized_url, {
+          data: row.raw_json,
+          fetched_at: new Date(row.fetched_at).toISOString(),
+        });
+      }
+    }
+    return out;
   }
 
   async upsertProfile(normalizedUrl, slug, rawJson) {
+    return this.upsertProfilesBatch([{ normalizedUrl, slug, rawJson }]);
+  }
+
+  async upsertProfilesBatch(items) {
     await this.ensureTables();
+    const list = items || [];
     const fetchedAt = new Date().toISOString();
+    if (list.length === 0) return fetchedAt;
+    const urls = list.map((i) => i.normalizedUrl);
+    const slugs = list.map((i) => i.slug);
+    const payloads = list.map((i) => JSON.stringify(i.rawJson));
     await this.pool.query(
       `
       INSERT INTO profile_cache (normalized_url, slug, raw_json, fetched_at)
-      VALUES ($1, $2, $3::jsonb, $4::timestamptz)
+      SELECT u, s, r, $4::timestamptz
+      FROM UNNEST($1::text[], $2::text[], $3::jsonb[]) AS t(u, s, r)
       ON CONFLICT (normalized_url) DO UPDATE SET
         slug = EXCLUDED.slug,
         raw_json = EXCLUDED.raw_json,
         fetched_at = EXCLUDED.fetched_at
       `,
-      [normalizedUrl, slug, JSON.stringify(rawJson), fetchedAt]
+      [urls, slugs, payloads, fetchedAt]
     );
     return fetchedAt;
   }
 
   async linkUserProfile(userId, normalizedUrl) {
+    return this.linkUserProfilesBatch(userId, [normalizedUrl]);
+  }
+
+  async linkUserProfilesBatch(userId, normalizedUrls) {
     await this.ensureTables();
+    const unique = [...new Set((normalizedUrls || []).filter(Boolean))];
+    if (unique.length === 0) return;
     await this.pool.query(
       `
       INSERT INTO user_profiles (user_id, normalized_url)
-      VALUES ($1, $2)
+      SELECT $1, u FROM UNNEST($2::text[]) AS t(u)
       ON CONFLICT (user_id, normalized_url) DO NOTHING
       `,
-      [userId, normalizedUrl]
+      [userId, unique]
     );
   }
 
@@ -1234,8 +1348,21 @@ class PostgresStore {
     const res = await this.pool.query(
       "SELECT * FROM api_keys ORDER BY is_active DESC, created_at ASC"
     );
+    const month = currentMonthUtc();
+    const staleIds = [];
     const out = [];
-    for (const row of res.rows) out.push(await this._syncKeyRollover(row));
+    for (const row of res.rows) {
+      const rolled = applyMonthRollover(row, month);
+      if (rolled._rolledOver) staleIds.push(rolled.id);
+      const { _rolledOver, ...clean } = rolled;
+      out.push(clean);
+    }
+    if (staleIds.length > 0) {
+      await this.pool.query(
+        "UPDATE api_keys SET used_count = 0, usage_month = $1, updated_at = NOW() WHERE id = ANY($2::text[])",
+        [month, staleIds]
+      );
+    }
     return out;
   }
 

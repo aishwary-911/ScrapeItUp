@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_profiles_user_id ON user_profiles(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_profiles_user_created ON user_profiles(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS rate_limits (
     bucket_key TEXT PRIMARY KEY,
@@ -149,11 +150,26 @@ BEGIN
 END;
 $$;
 
+-- Single-roundtrip batch cache read (eliminates N+1 and GET URI-length limits)
+CREATE OR REPLACE FUNCTION get_cached_profiles_batch(p_urls TEXT[])
+RETURNS TABLE(normalized_url TEXT, slug TEXT, raw_json JSONB, fetched_at TIMESTAMPTZ)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT pc.normalized_url, pc.slug, pc.raw_json, pc.fetched_at
+    FROM profile_cache pc
+    WHERE pc.normalized_url = ANY(p_urls);
+$$;
+
 REVOKE ALL ON FUNCTION consume_rate_limit(TEXT, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION consume_rate_limit(TEXT, INTEGER, INTEGER) TO service_role;
 
 REVOKE ALL ON FUNCTION increment_api_key_usage(TEXT, INTEGER, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION increment_api_key_usage(TEXT, INTEGER, TEXT) TO service_role;
+
+REVOKE ALL ON FUNCTION get_cached_profiles_batch(TEXT[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION get_cached_profiles_batch(TEXT[]) TO service_role;
 
 -- Ensure service_role has table/schema privileges even if default grants were restricted
 GRANT USAGE ON SCHEMA public TO service_role;

@@ -801,8 +801,8 @@ async function handleSheetFile(file) {
     showError("Please upload an .xlsx or .csv file.");
     return;
   }
-  if (file.size > 2 * 1024 * 1024) {
-    showError("File exceeds the 2 MB maximum size.");
+  if (file.size > 4_200_000) {
+    showError("File exceeds Netlify's 4.2 MB request payload limit.");
     return;
   }
 
@@ -1466,7 +1466,14 @@ async function handleCompare() {
     for (const [key, label, mode] of extraChecks) {
       const upVal = up[key];
       const extVal = ext[key];
-      if (upVal && extVal && extVal !== "---" && !stringsMatchLoose(upVal, extVal, mode)) {
+      const trVal = flat[label] && flat[label] !== "---" ? flat[label] : "";
+      if (
+        upVal &&
+        extVal &&
+        extVal !== "---" &&
+        !stringsMatchLoose(upVal, extVal, mode) &&
+        !(trVal && stringsMatchLoose(upVal, trVal, mode))
+      ) {
         mismatches.push(`Mismatched ${label}`);
       }
     }

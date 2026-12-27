@@ -1,7 +1,10 @@
 import { requireAdmin, requireAuth } from "./lib/auth.mjs";
 import { createStoreFromSettings } from "./lib/cache.mjs";
 import { getSettings } from "./lib/config.mjs";
-import { buildReportRows, profilesToCsvString } from "./lib/csv.mjs";
+import {
+  buildTranslatedReportRows,
+  profilesToCsvStringAsync,
+} from "./lib/csv.mjs";
 import {
   assertSameOriginOrAllowed,
   csvResponse,
@@ -47,7 +50,7 @@ export async function handler(event) {
           return jsonResponse(404, { detail: "No cached profiles to export." }, event, settings);
         }
         return csvResponse(
-          profilesToCsvString(items),
+          await profilesToCsvStringAsync(items),
           "linkedin_cached_profiles.csv",
           event,
           settings
@@ -58,7 +61,7 @@ export async function handler(event) {
         return jsonResponse(400, { detail: "Only CSV export is supported." }, event, settings);
       }
 
-      const flattened = buildReportRows(items);
+      const flattened = await buildTranslatedReportRows(items);
       return jsonResponse(
         200,
         {
